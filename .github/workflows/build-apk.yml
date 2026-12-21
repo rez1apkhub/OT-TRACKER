@@ -11,6 +11,21 @@ jobs:
         with: {distribution: temurin, java-version: 17}
       - name: Verify OT calculation and backup migration
         run: node tests/logic.test.cjs
+      - name: Verify password protection and bonus notes
+        run: node tests/password.test.cjs
+      - name: Verify first-launch restore consent
+        run: node tests/startup.test.cjs
+      - name: Stamp this APK build for first-launch data consent
+        run: |
+          python3 - <<'PYCODE'
+          import os
+          from pathlib import Path
+          p = Path("www/app.js")
+          s = p.read_text()
+          old = "const RELEASE='2.2.dev';"
+          assert s.count(old) == 1
+          p.write_text(s.replace(old, "const RELEASE='2.2." + str(int(os.environ["GITHUB_RUN_NUMBER"])) + "';"))
+          PYCODE
       - run: npm install
       - run: npx cap add android
       - run: npx capacitor-assets generate --android
@@ -19,12 +34,47 @@ jobs:
         run: |
           mkdir -p ~/.android
           cp debug.keystore ~/.android/debug.keystore
-      - name: Raise version number each build
+      - name: Set monotonic V2.2 upgrade versionCode
         run: |
-          sed -i "s/versionCode 1/versionCode ${{ github.run_number }}/" android/app/build.gradle
-          sed -i "s/versionName \"1.0\"/versionName \"2.0.${{ github.run_number }}\"/" android/app/build.gradle
+          # Old versions used only the GitHub workflow run number.
+          # This release uses a new high base so previous production builds
+          # from that scheme can be upgraded even after a workflow reset.
+          python3 - <<'PYCODE'
+          import os, re
+          from pathlib import Path
+          run = int(os.environ["GITHUB_RUN_NUMBER"])
+          version = 2200000 + run
+          assert 2200000 < version <= 2100000000
+          p = Path("android/app/build.gradle")
+          s = p.read_text()
+          s, n = re.subn(r"(?m)^(\s*versionCode\s+)\d+\s*$", lambda m: m[1] + str(version), s)
+          assert n == 1, "Could not find a single versionCode"
+          s, n = re.subn(r'(?m)^(\s*versionName\s+)"[^"]+"\s*$', lambda m: m[1] + '"2.2.' + str(run) + '"', s)
+          assert n == 1, "Could not find a single versionName"
+          p.write_text(s)
+          print("Android versionCode:", version)
+          PYCODE
           grep -n "versionCode\|versionName" android/app/build.gradle
       - run: cd android && chmod +x gradlew && ./gradlew assembleDebug
+      - name: Verify upgrade identity of built APK
+        run: |
+          set -euo pipefail
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+          test -n "$sdk"
+          aapt="$(find "$sdk/build-tools" -type f -name aapt | sort -V | tail -n 1)"
+          apksigner="$(find "$sdk/build-tools" -type f -name apksigner | sort -V | tail -n 1)"
+          test -x "$aapt"
+          test -x "$apksigner"
+          apk=android/app/build/outputs/apk/debug/app-debug.apk
+          expected_version="$((2200000 + GITHUB_RUN_NUMBER))"
+          "$aapt" dump badging "$apk" > /tmp/ot-apk-badging.txt
+          grep -F "package: name='com.rezwan.ottracker' versionCode='$expected_version'" /tmp/ot-apk-badging.txt
+          "$apksigner" verify --print-certs "$apk" > /tmp/ot-apk-signing.txt
+          actual="$(sed -n 's/^Signer #1 certificate SHA-256 digest: //p' /tmp/ot-apk-signing.txt | tr '[:upper:]' '[:lower:]' | tr -d ':[:space:]')"
+          expected="$(keytool -exportcert -keystore debug.keystore -storepass android -alias androiddebugkey | sha256sum | cut -d ' ' -f 1)"
+          test -n "$actual"
+          test "$actual" = "$expected"
+          echo "APK identity, versionCode and signing certificate verified."
       - uses: actions/upload-artifact@v4
         with:
           name: OT-Tracker-APK
