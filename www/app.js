@@ -1,0 +1,221 @@
+'use strict';
+const K='ot_tracker_v2', SAFETY=K+'_before_restore';
+const MN=['January','February','March','April','May','June','July','August','September','October','November','December'], DN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+const DESIGNATIONS=['Trainee','Helper','Asst. Operator','Operator','Senior Operator','Coordinator','Sr. Coordinator','Sub-Assistant Engineer','Asst. Engineer','Sr. Asst. Engineer','Jr. Officer','Assistant Officer','Officer','Sr. Officer','Executive Officer','Sr. Executive Officer'];
+const INTERVALS=[['breakfast','Breakfast',20],['lunch','Lunch & Zuhr prayer',40],['evening','Evening snacks',30],['dinner','Dinner',30],['midnight','Midnight snacks',30],['morning','Morning snacks',30]];
+const SEED={schema:2,cfg:{name:'',designation:'',gross:0,bp:40,dv:104,conv:0,pf:10,prev:0,duty:8,nextDuty:8,onStart:'07:00',onEnd:'07:15',nightBill:0,nightPay:'next',intervals:Object.fromEntries(INTERVALS.map(([k,,v])=>[k,v]))},rec:{},mon:{},gy:{}};
+const clone=x=>JSON.parse(JSON.stringify(x)),obj=x=>x!==null&&typeof x==='object'&&!Array.isArray(x);
+const validTime=s=>typeof s==='string'&&/^([01]\d|2[0-3]):[0-5]\d$/.test(s);
+const validDate=s=>typeof s==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(s)&&!isNaN(Date.parse(s+'T00:00:00Z'))&&new Date(s+'T00:00:00Z').toISOString().slice(0,10)===s;
+const numeric=(x,min=0,max=1e12)=>x!==null&&x!==''&&Number.isFinite(Number(x))&&Number(x)>=min&&Number(x)<=max;
+const norm=(v,d,min=0,max=1e12)=>numeric(v,min,max)?+v:d;
+const money=v=>Math.round((v+Number.EPSILON)*100)/100;
+const fmt=(x,d=2)=>(Number(x)||0).toLocaleString('en-IN',{minimumFractionDigits:d,maximumFractionDigits:d});
+const cash=x=>'৳ '+fmt(x);
+const esc=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const $=id=>document.getElementById(id),pad=n=>String(n).padStart(2,'0');
+const tm=t=>+t.slice(0,2)*60+ +t.slice(3);
+const mk=(m,y=YR)=>y+'-'+pad(m);
+const dateStr=d=>d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate());
+const todayS=()=>dateStr(new Date());
+const nextDate=d=>{const t=new Date(d+'T12:00:00');t.setDate(t.getDate()+1);return dateStr(t)};
+const wd=d=>new Date(d+'T12:00:00').getDay();
+const defT=d=>wd(d)===5?'f':wd(d)===6?'s':'g';
+const nt=(t,d)=>t==='h'?(wd(d)===5?'f':'s'):['g','f','s'].includes(t)?t:defT(d);
+const dayLabel=t=>t==='g'?'General day':t==='f'?'Holiday · Friday':'Holiday · Sat/Govt.';
+const defaultsFor=d=>{const i=DESIGNATIONS.indexOf(d);return i<0?null:{bp:i<11?45:40,dv:104,nightBill:i<7?200:i<11?250:350}};
+/* Compatible with old cfg/rec/mon/gy payloads. Regular records retain their arrays.
+   ON records extend the array: [start,end,breakHours,dayType,'on',nextDayType].
+   Saved ON entries use current Settings for schedule/interval/duty/night bill, consistently across views. */
+function migrate(raw){
+ if(!obj(raw)||!obj(raw.cfg)||!obj(raw.rec))throw Error('Backup must contain settings and daily records.');
+ if(raw.schema!==undefined&&(+raw.schema>2||!numeric(raw.schema,0,2)))throw Error('Unsupported backup version.');
+ const s=clone(raw),c=s.cfg,base=SEED.cfg;
+ if(s.mon!==undefined&&!obj(s.mon)||s.gy!==undefined&&!obj(s.gy))throw Error('Invalid salary data.');
+ s.mon=s.mon||{};s.gy=s.gy||{};s.schema=2;
+ if(!Object.keys(s.gy).length&&numeric(c.gross)&&+c.gross>0)s.gy[2026]=+c.gross;
+ for(const [k,v] of Object.entries(s.gy)){if(!/^\d{4}$/.test(k)||!numeric(v))throw Error('Invalid salary year.');s.gy[k]=+v}
+ c.name=typeof c.name==='string'?c.name.slice(0,80):'';
+ c.designation=DESIGNATIONS.includes(c.designation)?c.designation:'';
+ const def=defaultsFor(c.designation)||base;
+ for(const k of ['gross','bp','dv','conv','pf','prev','duty','nextDuty','nightBill']){const max=['bp','pf'].includes(k)?100:['duty','nextDuty'].includes(k)?24:1e12;c[k]=norm(c[k],def[k]??base[k],k==='dv'?0.01:0,max)}
+ c.nightPay=c.nightPay==='current'?'current':'next';
+ c.onStart=validTime(c.onStart)?c.onStart:base.onStart;c.onEnd=validTime(c.onEnd)?c.onEnd:base.onEnd;
+ c.intervals=Object.fromEntries(INTERVALS.map(([k,,v])=>[k,norm(c.intervals?.[k],v,0,1440)]));
+ for(const [d,r] of Object.entries(s.rec)){if(!validDate(d)||!Array.isArray(r)||r.length<3||!validTime(r[0])||!validTime(r[1])||!numeric(r[2],0,48))throw Error('Invalid OT record: '+d);
+  if(r[4]!==undefined&&!['on','regular'].includes(r[4]))throw Error('Unsupported duty type: '+d);
+  r[2]=+r[2];r[3]=nt(r[3],d);if(r[4]==='on')r[5]=nt(r[5],nextDate(d));
+ }
+ for(const [k,v] of Object.entries(s.mon)){if(!obj(v))throw Error('Invalid monthly salary entry.');
+  const key=/^\d{4}-(0[1-9]|1[0-2])$/.test(k)?k:/^(0?[1-9]|1[0-2])$/.test(k)?mk(+k,2026):null;
+  if(!key)throw Error('Invalid month: '+k);
+  for(const f of ['b','l','t','r']){if(v[f]!==undefined&&!numeric(v[f],-1e12))throw Error('Invalid salary amount.');v[f]=Number(v[f])||0}
+  if(key!==k){if(s.mon[key])throw Error('Duplicate month: '+key);s.mon[key]=v;delete s.mon[k]}
+ }
+ return s;
+}
+let S=clone(SEED),startupError='';
+try{const old=localStorage.getItem(K);if(old)S=migrate(JSON.parse(old))}catch(e){startupError='Existing data could not be read. Original data was not overwritten. Restore a valid backup.'}
+let locked=!!startupError;
+function commit(next=S){if(locked){toast('Restore a valid backup before making changes.');return false}try{localStorage.setItem(K,JSON.stringify(next));S=next;return true}catch(e){toast('Storage unavailable. Changes were not saved.');return false}}
+function update(fn){const n=clone(S);fn(n);return commit(n)}
+const now=new Date();let YR=now.getFullYear(),M=now.getMonth()+1,tab='home',ed=null,DT='g',NT='g',MODE='regular',CUR=[];
+const ready=()=>DESIGNATIONS.includes(S.cfg.designation);
+const gr=(y=YR)=>{for(const k of Object.keys(S.gy).map(Number).filter(k=>k<=y).sort((a,b)=>b-a))return +S.gy[k];return +S.cfg.gross||0};
+const basic=(y=YR)=>gr(y)*S.cfg.bp/100;
+const rate=(y=YR)=>money(basic(y)/S.cfg.dv);
+const fixed=(y=YR)=>money(S.cfg.conv+basic(y)*S.cfg.pf/100);
+const hrs=(s,e,i)=>{let a=tm(e)-tm(s);if(a<0)a+=1440;return Math.max(0,(a-(+i||0)*60)/60)};
+const onBreak=()=>Object.values(S.cfg.intervals).reduce((a,v)=>a+v,0);
+function onCalc(current,next){
+ const duration=1440+tm(S.cfg.onEnd)-tm(S.cfg.onStart),interval=onBreak(),ded=(current==='g'?S.cfg.duty*60:0)+(next==='g'?S.cfg.nextDuty*60:0);
+ return {duration,interval,ded,hours:Math.max(0,(duration-interval-ded)/60)};
+}
+const isON=r=>r?.[4]==='on';
+const recHours=(r,d)=>isON(r)?onCalc(nt(r[3],d),nt(r[5],nextDate(d))).hours:hrs(r[0],r[1],r[2]);
+function recs(m,y=YR){return Object.keys(S.rec).filter(d=>d.startsWith(mk(m,y))).sort()}
+function stats(m,y=YR){let hours=0,regular=0,onHours=0,count=0,onCount=0;for(const d of recs(m,y)){const r=S.rec[d],h=recHours(r,d);hours+=h;count++;if(isON(r)){onCount++;onHours+=h}else regular+=h}
+ const ot=money(hours*rate(y)),night=money(onCount*S.cfg.nightBill);
+ return {hours,regular,onHours,count,onCount,ot,night,total:money(ot+night)};
+}
+function yrStats(y=YR){const out={hours:0,regular:0,onHours:0,count:0,onCount:0,ot:0,night:0,total:0,received:0};for(let m=1;m<=12;m++){const a=stats(m,y);for(const k of Object.keys(a))out[k]+=a[k];out.received+=+mo(m,y).r||0}return out}
+const mo=(m,y=YR)=>S.mon[mk(m,y)]||{b:0,l:0,t:0,r:0};
+const previous=(m,y=YR)=>m>1?stats(m-1,y):stats(12,y-1);
+const pOT=(m,y=YR)=>{const p=previous(m,y);return m===1&&y===2026&&!p.count?S.cfg.prev:p.ot};
+const paidNight=(m,y=YR)=>S.cfg.nightPay==='current'?stats(m,y).night:previous(m,y).night;
+const exp=(m,y=YR)=>{const a=mo(m,y);return money(gr(y)+pOT(m,y)+paidNight(m,y)+a.b-a.l-a.t-fixed(y))};
+let toastTimer;function toast(t){const e=$('tg');e.textContent=t;e.style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.style.display='none',3200)}
+function sy(v){YR=+v;M=YR===new Date().getFullYear()?new Date().getMonth()+1:1;render()}
+function go(t){if(!ready()||locked)t='set';tab=t;render()}
+const years=()=>[...new Set([...Array(16)].map((_,i)=>2025+i).concat([YR,now.getFullYear()],Object.keys(S.gy).map(Number),Object.keys(S.rec).map(d=>+d.slice(0,4)),Object.keys(S.mon).map(d=>+d.slice(0,4))))].sort((a,b)=>a-b);
+function hn(){$('hn').textContent=[S.cfg.name,S.cfg.designation].filter(Boolean).join(' · ')||'Your overtime & salary'}
+function render(){
+ if(!ready()||locked)tab='set';
+ document.body.classList.toggle('home-mode',tab==='home');
+ $('ys').innerHTML=years().map(y=>'<option '+(y===YR?'selected':'')+'>'+y+'</option>').join('');
+ hn();
+ $('nav').innerHTML=[['home','⌂','Home'],['rec','▤','Records'],['sal','৳','Salary'],['all','▥','All Data'],['set','⚙','Settings']].map(([id,icon,name])=>'<button '+(tab===id?'class="on" aria-current="page"':'')+((!ready()||locked)&&id!=='set'?' disabled':'')+' onclick="go(\''+id+'\')"><i>'+icon+'</i>'+name+'</button>').join('');
+ $('v').innerHTML=({home,rec,sal,all,set})[tab]();window.scrollTo(0,0)
+}
+function monthStep(delta){M+=delta;if(M===0){M=12;YR--}if(M===13){M=1;YR++}render()}
+function mp(){return '<div class="mp"><button aria-label="Previous month" onclick="monthStep(-1)">‹</button><b class="month">'+MN[M-1]+' '+YR+'</b><button aria-label="Next month" onclick="monthStep(1)">›</button></div>'}
+const kpi=(label,value,color='aqua')=>'<div class="kpi '+color+'"><span class="mu sm">'+label+'</span><b>'+value+'</b></div>';
+function home(){
+ const a=stats(M),y=yrStats(),mm=Array.from({length:12},(_,i)=>stats(i+1)),mx=Math.max(1,...mm.map(x=>x.hours));
+ return mp()+'<section class="card teal hero"><div class="row"><div><div class="mu sm">Total earned OT</div><div class="big">'+fmt(a.hours)+' <span class="sm">hrs</span></div></div><div class="rate mu">OT rate / hour<strong>'+cash(rate())+'</strong></div></div>'+
+ '<div class="grid three">'+kpi('OT days',a.count,'sky')+kpi('Regular OT',fmt(a.regular)+' h','aqua')+kpi('ON OT',fmt(a.onHours)+' h','pink')+'</div>'+
+ '<div class="grid three">'+kpi('ON duties',a.onCount,'pink')+kpi('OT earnings',cash(a.ot),'aqua')+kpi('Night bill',cash(a.night),'amber')+'</div>'+
+ '<div class="earnings-total"><span class="sm">Total earnings<br><span class="mu">OT + night bill</span></span><b>'+cash(a.total)+'</b></div></section>'+
+ '<section class="card violet chartcard"><div class="row"><b>'+YR+' overview</b><span class="mu sm">Tap a month</span></div><div class="grid">'+kpi('Yearly OT hours',fmt(y.hours),'sky')+kpi('Yearly total earnings',cash(y.total),'pink')+'</div><div class="bars" aria-label="Monthly overtime hours">'+mm.map((x,i)=>'<button class="bar '+(i+1===M?'cur':'')+'" title="'+MN[i]+': '+fmt(x.hours)+' hours" aria-label="'+MN[i]+', '+fmt(x.hours)+' hours" onclick="M='+ (i+1)+';render()"><div class="bartrack"><i style="height:'+Math.max(3,x.hours/mx*100)+'%"></i></div><small>'+MN[i].slice(0,3)+'</small></button>').join('')+'</div></section>'+
+ '<button class="btn action" onclick="openE()">＋ Add overtime</button>'
+}
+function rec(){
+ const a=stats(M),r=recs(M);
+ return mp()+'<section class="card teal"><div class="grid">'+kpi('Total OT hours',fmt(a.hours))+kpi('OT earnings',cash(a.ot))+kpi('ON duties / OT hours',a.onCount+' / '+fmt(a.onHours),'pink')+kpi('Night bill',cash(a.night),'amber')+'</div><div class="earnings-total"><span>Total earnings</span><b>'+cash(a.total)+'</b></div></section><button class="btn" onclick="openE()" style="margin-bottom:12px">＋ Add overtime</button><section class="card">'+(r.length?r.map(d=>{
+ const x=S.rec[d],on=isON(x),ty=nt(x[3],d),n=nt(x[5],nextDate(d));return '<button class="it" onclick="openE(\''+d+'\')"><span class="dt '+(ty!=='g'?'we':'')+'"><b>'+Number(d.slice(8))+'</b><span>'+DN[wd(d)]+'</span></span><span class="info"><b>'+(on?'ON · '+S.cfg.onStart+' – '+S.cfg.onEnd:x[0]+' – '+x[1])+'</b><span class="mu sm">'+(on?(ty==='g'?'General':'Holiday')+' → '+(n==='g'?'General':'Holiday')+' · '+cash(S.cfg.nightBill)+' night bill':dayLabel(ty)+' · break '+x[2]+' h')+'</span></span><span class="pill">'+fmt(recHours(x,d))+' h</span></button>'
+ }).join(''):'<p class="mu" style="text-align:center">No overtime recorded.</p>')+'</section>'
+}
+function salaryInput(k,label){const a=mo(M);return '<label for="sal_'+k+'">'+label+'</label><input id="sal_'+k+'" type="number" inputmode="decimal" step="0.01" value="'+(a[k]||'')+'" placeholder="0.00" onchange="saveSalary(\''+k+'\',this.value)">'}
+function saveSalary(k,v){const n=v===''?0:Number(v);if(!numeric(n,-1e12)){toast('Enter a valid amount.');render();return}if(update(s=>{const key=mk(M);s.mon[key]=s.mon[key]||{b:0,l:0,t:0,r:0};s.mon[key][k]=money(n)}))render()}
+function line(l,v,cls=''){return '<div class="fl"><span>'+l+'</span><b class="'+cls+'">'+v+'</b></div>'}
+function sal(){
+ const a=mo(M),ex=exp(M),pv=pOT(M),night=paidNight(M),df=a.r?money(a.r-ex):null,yy=yrStats();
+ return '<section class="card blue"><div class="mu sm">Total salary received · '+YR+'</div><div class="big">'+cash(yy.received)+'</div></section>'+mp()+
+ '<section class="card"><b>Actual salary received · '+MN[M-1]+'</b>'+salaryInput('r','Salary received (৳)')+'</section><section class="card teal"><div class="mu sm">Expected salary</div><div class="big pos">'+cash(ex)+'</div>'+line('Gross salary',cash(gr()))+line('+ '+(M===1?'Dec '+(YR-1):MN[M-2])+' OT paid now',cash(pv),'pos')+line(S.cfg.nightPay==='current'?'+ Current month night bill':'+ Previous month night bill',cash(night),'pos')+line('+ Bonus / arrear',cash(a.b),'pos')+line('− Lunch',cash(a.l),'neg')+line('− Tax',cash(a.t),'neg')+line('− Conveyance + PF',cash(fixed()),'neg')+line('Salary received',a.r?cash(a.r):'—')+(df!==null?line('Difference',cash(df),df<0?'neg':'pos'):'')+'<p class="mu sm">Night bill timing follows your Settings.</p></section><section class="card violet"><b>Other entries · '+MN[M-1]+'</b>'+salaryInput('b','Bonus / arrear / leave encash')+salaryInput('l','Lunch deduction')+salaryInput('t','Tax deduction')+'</section>'
+}
+function all(){
+ const ys=[...new Set([YR,...Object.keys(S.rec).map(d=>+d.slice(0,4)),...Object.keys(S.mon).map(k=>+k.slice(0,4))])].sort((a,b)=>b-a);
+ return ys.map(y=>{const t=yrStats(y);const rows=Array.from({length:12},(_,i)=>{const m=i+1,a=stats(m,y),r=mo(m,y).r;if(!a.count&&!r&&!mo(m,y).b&&!mo(m,y).l&&!mo(m,y).t)return '';return '<tr onclick="YR='+y+';M='+m+';go(\'rec\')"><td>'+MN[i].slice(0,3)+'</td><td>'+a.count+'</td><td>'+a.onCount+'</td><td>'+fmt(a.hours)+'</td><td>'+fmt(a.ot)+'</td><td>'+fmt(a.night)+'</td><td>'+fmt(a.total)+'</td><td>'+(r?fmt(r):'—')+'</td></tr>'}).join('');
+ return '<section class="card violet"><div class="row"><b>'+y+'</b><span class="sm mu">'+t.count+' days · '+fmt(t.hours)+' h</span></div><div class="grid" style="margin:8px 0">'+kpi('OT earnings',cash(t.ot))+kpi('Night bill',cash(t.night),'amber')+kpi('Total earnings',cash(t.total),'pink')+kpi('Salary received',cash(t.received),'sky')+'</div>'+(rows?'<div class="tbwrap"><table class="tb"><thead><tr><th>Month</th><th>Days</th><th>ON</th><th>OT hrs</th><th>OT ৳</th><th>Night ৳</th><th>Total ৳</th><th>Received</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<p class="mu sm">No entries yet.</p>')+'</section>'}).join('')
+}
+function numberField(k,label,min=0,max=1e12,step='0.01'){
+ return '<label for="c_'+k+'">'+label+'</label><input id="c_'+k+'" type="number" inputmode="decimal" step="'+step+'" min="'+min+'" max="'+max+'" value="'+S.cfg[k]+'" onchange="saveParam(\''+k+'\',this,'+min+','+max+')">'
+}
+function saveParam(k,e,min,max){if(!numeric(e.value,min,max)){toast('Enter a valid '+k+' value.');e.value=S.cfg[k];return}if(update(s=>s.cfg[k]=Number(e.value)))refreshRate()}
+function refreshRate(){if($('basicLabel'))$('basicLabel').textContent=cash(basic());if($('rateLabel'))$('rateLabel').textContent=cash(rate());if($('onIntervalLabel'))$('onIntervalLabel').textContent=fmt(onBreak()/60)+' hours';if($('onDurationLabel'))$('onDurationLabel').textContent=fmt(onCalc('s','s').duration/60)+' hours'}
+function saveGross(e){if(!numeric(e.value)){toast('Enter a valid gross salary.');e.value=gr();return}if(update(s=>s.gy[YR]=money(+e.value)))refreshRate()}
+function saveName(e){if(update(s=>s.cfg.name=e.value.trim().slice(0,80)))hn()}
+function chooseDesignation(e){
+ const d=e.value,def=defaultsFor(d);if(!def){e.value=S.cfg.designation;return}if(d===S.cfg.designation)return;
+ if(ready()&&!confirm('Change designation and reset Basic %, OT divisor and Night Bill to its defaults? All calculations will update.')){e.value=S.cfg.designation;return}
+ if(update(s=>{s.cfg.designation=d;Object.assign(s.cfg,def)}))render()
+}
+function resetDefaults(){const def=defaultsFor(S.cfg.designation);if(def&&confirm('Reset Basic %, divisor and Night Bill to designation defaults?'))if(update(s=>Object.assign(s.cfg,def)))render()}
+function saveTime(k,e){if(!validTime(e.value)){e.value=S.cfg[k];toast('Choose a valid time.');return}if(update(s=>s.cfg[k]=e.value))refreshRate()}
+function saveNightPay(e){if(['current','next'].includes(e.value))update(s=>s.cfg.nightPay=e.value)}
+function saveInterval(k,e){if(!numeric(e.value,0,1440)){toast('Enter 0–1440 minutes.');e.value=S.cfg.intervals[k];return}if(update(s=>s.cfg.intervals[k]=+e.value))refreshRate()}
+function set(){
+ const c=S.cfg,setup=!ready(),desc=setup?'Select your designation to enable your tracker.':'Designation automatically sets the applicable salary rules.';
+ return (startupError?'<section class="card gold"><b>Data recovery required</b><p>'+esc(startupError)+'</p></section>':'')+
+ '<section class="card blue"><div class="row"><b>'+(setup?'Welcome · Profile setup':'Personal profile')+'</b><span class="mu sm">V2.0</span></div><p class="mu sm">'+desc+'</p><label for="sn">Full name</label><input id="sn" placeholder="Enter your name" maxlength="80" value="'+esc(c.name)+'" onchange="saveName(this)"><label for="designation">Designation</label><select id="designation" onchange="chooseDesignation(this)"><option value="" '+(!ready()?'selected':'')+' disabled>Select your designation</option>'+DESIGNATIONS.map(d=>'<option '+(d===c.designation?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select><label for="gross">Gross salary · '+YR+' (৳)</label><input id="gross" type="number" step="0.01" inputmode="decimal" min="0" value="'+(gr()||'')+'" placeholder="Enter gross salary" onchange="saveGross(this)"><p class="mu sm">Gross salary applies from '+YR+' onward until a later year is configured.</p><button class="btn" onclick="go(\'home\')" '+(!ready()||locked?'disabled':'')+'> '+(setup?'Continue':'Open dashboard')+'</button></section>'+
+ '<section class="card teal"><b>Salary calculation parameters</b><div class="grid">'+numberField('bp','Basic % of gross',0,100)+numberField('dv','OT divisor (hours)',0.01)+'</div><div class="grid">'+numberField('conv','Conveyance deduction (৳)')+numberField('pf','PF % of basic',0,100)+'</div>'+numberField('prev','Dec 2025 OT paid in Jan 2026 (৳)')+
+ '<div class="fl"><span>Calculated basic salary</span><b id="basicLabel">'+cash(basic())+'</b></div><div class="fl"><span>OT rate / hour (rounded to 2 decimals)</span><b id="rateLabel" class="pos">'+cash(rate())+'</b></div><button class="btn g" style="margin-top:8px" onclick="resetDefaults()" '+(!ready()?'disabled':'')+'>Reset designation defaults</button><p class="mu sm">Changes apply to all reports, including existing records. Gross salary is stored by year.</p></section>'+
+ '<section class="card violet"><b>Over Night (ON) rules</b><div class="grid"><div><label for="onStart">Start · first day</label><input id="onStart" type="time" value="'+c.onStart+'" onchange="saveTime(\'onStart\',this)"></div><div><label for="onEnd">End · next day</label><input id="onEnd" type="time" value="'+c.onEnd+'" onchange="saveTime(\'onEnd\',this)"></div></div>'+
+ '<div class="grid">'+numberField('duty','Current general-day duty (h)',0,24)+numberField('nextDuty','Next general-day duty (h)',0,24)+'</div>'+
+ '<div class="grid">'+INTERVALS.map(([k,l])=>'<div><label for="i_'+k+'">'+l+' (min)</label><input type="number" id="i_'+k+'" inputmode="numeric" min="0" max="1440" step="1" value="'+c.intervals[k]+'" onchange="saveInterval(\''+k+'\',this)"></div>').join('')+'</div>'+line('Total ON duration','<span id="onDurationLabel">'+fmt(onCalc('s','s').duration/60)+' hours</span>')+line('Total interval','<span id="onIntervalLabel">'+fmt(onBreak()/60)+' hours</span>')+numberField('nightBill','Additional night bill per ON duty (৳)')+'<label for="nightPay">Night bill paid in salary</label><select id="nightPay" onchange="saveNightPay(this)"><option value="next" '+(c.nightPay==='next'?'selected':'')+'>Following month</option><option value="current" '+(c.nightPay==='current'?'selected':'')+'>Same month</option></select><p class="mu sm">Friday and Saturday default to Holiday; change either date when entering ON duty. Existing ON records follow these settings.</p></section>'+
+ '<section class="card"><b>Backup & restore</b><p class="mu sm">Works with the previous version’s JSON text and new backup files. Restore replaces existing records.</p><label for="bk">Backup JSON</label><textarea id="bk" rows="4" placeholder="Paste your previous backup here"></textarea><div class="grid" style="margin-top:8px"><button class="btn g" onclick="bk()">Show / Copy</button><button class="btn" onclick="rs()">Preview restore</button><button class="btn g" onclick="downloadBackup()">Export JSON</button><button class="btn g" onclick="$(\'importFile\').click()">Import file</button></div><input id="importFile" type="file" accept=".json,.txt,application/json,text/plain" hidden onchange="importFile(this)"><div class="grid" style="margin-top:8px"><button class="btn g" onclick="restoreSafety()">Restore safety backup</button><button class="btn d" onclick="eraseAll()">Erase all data</button></div></section>'
+}
+function backupText(){if(locked)return localStorage.getItem(K)||JSON.stringify(S);return JSON.stringify(S)}
+async function bk(){const t=$('bk');t.value=backupText();t.focus();t.select();try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(t.value);toast('Backup copied');return}}catch(e){}try{if(document.execCommand('copy'))toast('Backup copied');else toast('Select and copy the backup text.')}catch(e){toast('Select and copy the backup text.')}}
+async function downloadBackup(){
+ const data=backupText(),name='OT-Tracker-Backup-'+todayS()+'.json';
+ try{const cap=window.Capacitor;if(cap?.isNativePlatform?.()&&cap.Plugins?.Filesystem&&cap.Plugins?.Share){const f=await cap.Plugins.Filesystem.writeFile({path:name,data,directory:'CACHE',encoding:'utf8'});await cap.Plugins.Share.share({title:'OT Tracker Backup',files:[f.uri],dialogTitle:'Save or share backup'});return}}catch(e){toast('File sharing unavailable. Use Show / Copy.');return}
+ const url=URL.createObjectURL(new Blob([data],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)
+}
+async function importFile(input){const file=input.files?.[0];if(!file)return;if(file.size>20*1024*1024){toast('Backup is too large.');input.value='';return}try{$('bk').value=await file.text();rs()}catch(e){toast('Could not read file.')}input.value=''}
+function rs(){try{const d=migrate(JSON.parse($('bk').value));previewRestore(d)}catch(e){toast('Invalid backup: '+e.message)}}
+let pendingRestore=null;
+function previewRestore(d){pendingRestore=d;
+ $('sh').innerHTML='<div class="row"><b>Restore preview</b><button class="close" onclick="cl()" aria-label="Close">✕</button></div><p class="mu">This will replace your current data. A safety copy of the current data will be saved first.</p>'+line('Name',esc(d.cfg.name||'Not set'))+line('Designation',esc(d.cfg.designation||'Select after restore'))+line('Daily OT records',Object.keys(d.rec).length)+line('Over Night records',Object.values(d.rec).filter(isON).length)+line('Monthly salary entries',Object.keys(d.mon).length)+line('Salary years',Object.keys(d.gy).length)+'<button class="btn" style="margin-top:12px" onclick="applyRestore()">Confirm restore</button><button class="btn g" style="margin-top:8px" onclick="cl()">Cancel</button>';
+ $('mod').classList.add('show')
+}
+function applyRestore(){if(!pendingRestore)return;
+ try{const old=localStorage.getItem(K)||JSON.stringify(S);localStorage.setItem(SAFETY,old);localStorage.setItem(K,JSON.stringify(pendingRestore));S=pendingRestore;locked=false;startupError='';pendingRestore=null;cl();go('set');toast('Backup restored successfully.')}catch(e){toast('Restore failed; original data retained.')}
+}
+function restoreSafety(){try{const d=localStorage.getItem(SAFETY);if(!d)return toast('No safety backup found.');previewRestore(migrate(JSON.parse(d)))}catch(e){toast('Safety backup cannot be restored.')}}
+function eraseAll(){if(!confirm('Erase ALL records, salary entries and settings? A safety copy will be kept.'))return;try{localStorage.setItem(SAFETY,localStorage.getItem(K)||JSON.stringify(S));localStorage.setItem(K,JSON.stringify(SEED));S=clone(SEED);locked=false;startupError='';go('set');toast('Data reset.')}catch(e){toast('Reset failed. Data was not erased.')}}
+const RL={g:{p:[['16:00','20:00',.5],['16:00','21:30',.5],['16:00','23:15',1]]},s:{p:[['07:00','16:00',1],['07:00','20:00',1.5],['07:00','21:30',2],['07:00','23:15',2]]},f:{p:[['07:00','17:00',1.5],['07:00','20:00',2],['07:00','21:30',2.5]]}};
+const tsel=(id,v)=>{const [h,m]=v.split(':');return '<div class="tp"><select id="'+id+'h" aria-label="Hour" onchange="pv()">'+Array.from({length:24},(_,i)=>'<option '+(pad(i)===h?'selected':'')+'>'+pad(i)+'</option>').join('')+'</select><b>:</b><select id="'+id+'m" aria-label="Minute" onchange="pv()">'+Array.from({length:60},(_,i)=>'<option '+(pad(i)===m?'selected':'')+'>'+pad(i)+'</option>').join('')+'</select></div>'};
+const gT=id=>$(id+'h').value+':'+$(id+'m').value;
+const sT=(id,v)=>{$(id+'h').value=v.slice(0,2);$(id+'m').value=v.slice(3)};
+function dayButtons(t,fn,d){return '<div class="ch"><button class="'+(t==='g'?'on':'')+'" onclick="'+fn+'(\'g\')">General day</button><button class="'+(t!=='g'?'on':'')+'" onclick="'+fn+'(\''+(wd(d)===5?'f':'s')+'\')">Holiday</button></div>'+(t!=='g'?'<div class="ch"><button class="'+(t==='f'?'on':'')+'" onclick="'+fn+'(\'f\')">Friday</button><button class="'+(t==='s'?'on':'')+'" onclick="'+fn+'(\'s\')">Saturday / Govt. Holiday</button></div>':'')}
+function openE(d){
+ if(!ready()){go('set');return}const pre=typeof d==='string'?d:null,today=todayS(),dd=pre||(today.startsWith(mk(M))?today:mk(M)+'-01');ed=S.rec[dd]&&pre?dd:null;
+ const r=ed?S.rec[ed]:null;MODE=isON(r)?'on':'regular';DT=r?nt(r[3],dd):defT(dd);NT=r&&isON(r)?nt(r[5],nextDate(dd)):defT(nextDate(dd));
+ $('sh').innerHTML='<div class="row"><b style="font-size:18px">'+(ed?'Edit':'Add')+' overtime</b><button class="close" onclick="cl()" aria-label="Close">✕</button></div><label for="fd">Duty start date</label><input type="date" id="fd" value="'+dd+'" oninput="changeDate()"><label>Duty type</label><div class="ch" id="modeButtons"></div><label>Current day type</label><div id="dtb"></div><div id="regularForm"><div class="ch" id="pc"></div><div class="grid"><div><label>Start (24 h)</label>'+tsel('fs',r?r[0]:'16:00')+'</div><div><label>End (24 h)</label>'+tsel('fe',r?r[1]:'20:00')+'</div></div><label for="fi">Break / interval (hours)</label><input type="number" min="0" max="24" step="0.25" inputmode="decimal" id="fi" value="'+(r?r[2]:.5)+'" oninput="pv()"><div class="ch" id="bc">'+[0,.25,.5,1,1.5,2,2.5].map(x=>'<button onclick="$(\'fi\').value='+x+';pv()">'+x+'</button>').join('')+'</div></div><div id="onForm" hidden><label>Next day · <span id="nextDateLabel"></span></label><div id="ntb"></div><div class="card blue" style="margin:8px 0 0" id="onDetails"></div></div><div class="pv"><div class="sm">Earned overtime</div><b id="po"></b><div id="nightPreview"></div></div><button class="btn" onclick="sd()">Save record</button>'+(ed?'<button class="btn d" style="margin-top:8px" onclick="dl()">Delete record</button>':'');
+ $('mod').classList.add('show');refreshEntry(!ed)
+}
+function changeDate(){const d=$('fd').value;if(!validDate(d))return;DT=defT(d);NT=defT(nextDate(d));refreshEntry(MODE==='regular')}
+function setMode(m){MODE=m;refreshEntry(false)}
+function setT(t){DT=t;refreshEntry(MODE==='regular')}
+function setNT(t){NT=t;refreshEntry(false)}
+function refreshEntry(preset){
+ const d=$('fd').value;if(!validDate(d))return;
+ $('modeButtons').innerHTML='<button class="'+(MODE==='regular'?'on':'')+'" onclick="setMode(\'regular\')">Regular OT</button><button class="'+(MODE==='on'?'on':'')+'" onclick="setMode(\'on\')">Over Night (ON)</button>';
+ $('dtb').innerHTML=dayButtons(DT,'setT',d);$('regularForm').hidden=MODE==='on';$('onForm').hidden=MODE!=='on';
+ $('nextDateLabel').textContent=nextDate(d);$('ntb').innerHTML=dayButtons(NT,'setNT',nextDate(d));
+ CUR=RL[DT].p;$('pc').innerHTML=CUR.map((p,i)=>'<button onclick="pr('+i+')">'+p[0]+'–'+p[1]+' · '+fmt(hrs(...p))+'h</button>').join('');
+ if(preset&&MODE==='regular')pr(0);else pv()
+}
+function pr(i){const p=CUR[i];sT('fs',p[0]);sT('fe',p[1]);$('fi').value=p[2];pv()}
+function pv(){
+ const d=$('fd').value,y=validDate(d)?+d.slice(0,4):YR;let h=0;
+ if(MODE==='on'){const a=onCalc(DT,NT);h=a.hours;
+ $('onDetails').innerHTML=line('Duty schedule',S.cfg.onStart+' → '+S.cfg.onEnd+' (+1 day)')+line('Total duration',fmt(a.duration/60)+' h')+line('Total interval',fmt(a.interval/60)+' h')+line('Regular duty deduction',fmt(a.ded/60)+' h');
+ $('nightPreview').innerHTML=line('Night bill',cash(S.cfg.nightBill))+line('Total earnings',cash(money(h*rate(y))+S.cfg.nightBill),'pos');
+ }else{h=hrs(gT('fs'),gT('fe'),$('fi').value);$('nightPreview').innerHTML='';document.querySelectorAll('#pc button').forEach((b,i)=>{const p=CUR[i];b.classList.toggle('on',p[0]===gT('fs')&&p[1]===gT('fe')&&+p[2]===+$('fi').value)});document.querySelectorAll('#bc button').forEach(b=>b.classList.toggle('on',+b.textContent===+$('fi').value))}
+ $('po').textContent=fmt(h)+' h · '+cash(money(h*rate(y)))
+}
+function sd(){
+ const d=$('fd').value;if(!validDate(d))return toast('Select a valid date.');
+ if(!ready())return toast('Select a designation first.');
+ let r;
+ if(MODE==='on'){const a=onCalc(DT,NT);if(a.interval>a.duration)return toast('ON interval exceeds the duty duration.');r=[S.cfg.onStart,S.cfg.onEnd,a.interval/60,DT,'on',NT]}
+ else{const s=gT('fs'),e=gT('fe'),i=$('fi').value;if(!numeric(i,0,24)||+i>hrs(s,e,0))return toast('Break must be within the duty duration.');r=[s,e,+i,DT]}
+ if(S.rec[d]&&d!==ed&&!confirm('Replace the existing record for '+d+'?'))return;
+ if(update(s=>{if(ed&&ed!==d)delete s.rec[ed];s.rec[d]=r})){YR=+d.slice(0,4);M=+d.slice(5,7);cl();go('rec');toast('Record saved.')}
+}
+function dl(){if(ed&&confirm('Delete this record?'))if(update(s=>delete s.rec[ed])){cl();render();toast('Record deleted.')}}
+function cl(){$('mod').classList.remove('show');pendingRestore=null}
+go(ready()?'home':'set');
+if(startupError)toast(startupError);

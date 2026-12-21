@@ -1,0 +1,20 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#101a36">
+<title>OT Tracker</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="hd">
+  <div class="identity"><div class="brand"><span class="clock">◷</span><h1>OT TRACKER</h1><select id="ys" aria-label="Year" onchange="sy(this.value)"></select></div><div id="hn" class="subhead"></div></div>
+  <div class="credit"><span>Developed by</span><strong>Md. Rezwanul Islam</strong></div>
+</header>
+<main id="v" class="wrap"></main>
+<nav class="nav" id="nav" aria-label="Main navigation"></nav>
+<div class="mod" id="mod" onclick="if(event.target===this)cl()"><div class="sheet" id="sh" role="dialog" aria-modal="true"></div></div>
+<div class="tg" id="tg" role="status" aria-live="polite"></div>
+<script src="app.js"></script>
+</body></html>
