@@ -50,8 +50,27 @@ class AndroidReleaseTests(unittest.TestCase):
             verify_metadata(badging.replace(str(code), "1"), actual, digest, 4)
         with self.assertRaisesRegex(ValueError, "Wrong APK package"):
             verify_metadata(badging.replace(APP_ID, "wrong.app"), actual, digest, 4)
-        with self.assertRaisesRegex(ValueError, "valid first-signer"):
+        with self.assertRaisesRegex(ValueError, "recognized signer certificate"):
             signer_digest("unrecognized output")
+        # Android build-tools 37.0.0 report observed in the actual GitHub build.
+        modern = (
+            "Verifies\n"
+            "Verified using v1 scheme (JAR signing): true\n"
+            "Verified using v2 scheme (APK Signature Scheme v2): true\n"
+            "Number of signers: 1\n"
+            "V2 Signer: certificate DN: CN=Android Debug, O=Android, C=US\n"
+            "V2 Signer: certificate SHA-256 digest: " + digest + "\n"
+            "V2 Signer: public key SHA-256 digest: " + "a"*64 + "\n"
+        )
+        self.assertEqual(signer_digest(modern), digest)
+        verify_metadata(badging, modern, digest, 4)
+        with self.assertRaisesRegex(ValueError, "mismatch"):
+            verify_metadata(badging, modern.replace(digest, "0"*64), digest, 4)
+        with self.assertRaisesRegex(ValueError, "exactly one"):
+            signer_digest(modern.replace("Number of signers: 1", "Number of signers: 2"))
+        with self.assertRaisesRegex(ValueError, "Conflicting"):
+            signer_digest(modern + "V3 Signer: certificate SHA-256 digest: " + "0"*64)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

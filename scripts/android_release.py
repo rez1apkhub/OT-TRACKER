@@ -84,13 +84,38 @@ def certificate_digest(key: Path) -> str:
     return hashlib.sha256(result.stdout).hexdigest()
 
 def signer_digest(output: str) -> str:
+    """Read both legacy apksigner and Android Build Tools 37+ layouts.
+
+    Legacy: Signer #1 certificate SHA-256 digest: ...
+    Current: V2 Signer: certificate SHA-256 digest: ...
+    Only certificate digests are used (never public-key or SHA-1 digests).
+    Refuse multiple signers or conflicting scheme-specific digests.
+    """
+    counts = re.findall(r"(?im)^\s*Number of signers\s*:\s*(\d+)\s*$", output)
+    if any(int(count) != 1 for count in counts):
+        raise ValueError("Expected exactly one APK signer")
+    digests: list[str] = []
+    legacy = re.compile(
+        r"\s*Signer\s+#(\d+)\s+certificate\s+SHA-256\s+digest\s*:\s*(.+?)\s*", re.I
+    )
+    modern = re.compile(
+        r"\s*V[1-4](?:\.\d+)?\s+Signer(?:\s+#(\d+))?\s*:\s*certificate\s+SHA-256\s+digest\s*:\s*(.+?)\s*", re.I
+    )
     for line in output.splitlines():
-        match = re.fullmatch(r"\s*Signer\s+#1\s+certificate\s+SHA-256\s+digest\s*:\s*(.+?)\s*", line, re.I)
-        if match:
-            digest = re.sub(r"[:\s]", "", match[1]).lower()
-            if re.fullmatch(r"[0-9a-f]{64}", digest):
-                return digest
-    raise ValueError("apksigner output did not contain a valid first-signer SHA-256 digest")
+        match = legacy.fullmatch(line) or modern.fullmatch(line)
+        if not match:
+            continue
+        if match[1] and int(match[1]) != 1:
+            raise ValueError("Unexpected additional APK signer")
+        digest = re.sub(r"[:\s]", "", match[2]).lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", digest):
+            raise ValueError("Invalid APK signer certificate SHA-256 digest")
+        digests.append(digest)
+    if not digests:
+        raise ValueError("apksigner output did not contain a recognized signer certificate SHA-256 digest")
+    if len(set(digests)) != 1:
+        raise ValueError("Conflicting APK signer certificate digests")
+    return digests[0]
 
 def verify_metadata(badging: str, sign_output: str, expected_digest: str, run: int) -> None:
     expected_code, expected_version = version_details(run)
