@@ -15,6 +15,15 @@
 <main id="v" class="wrap"></main>
 <nav class="nav" id="nav" aria-label="Main navigation"></nav>
 <div class="mod" id="mod" onclick="if(event.target===this)cl()"><div class="sheet" id="sh" role="dialog" aria-modal="true"></div></div>
+<div class="mod auth-mod" id="authMod">
+  <form class="sheet auth-sheet" role="dialog" aria-modal="true" aria-labelledby="authTitle" onsubmit="event.preventDefault();submitAuth()">
+    <h2 id="authTitle" class="auth-title"></h2>
+    <div id="authFields"></div>
+    <label class="password-show"><input id="authShow" type="checkbox" onchange="toggleAuthVisibility(this.checked)"> Show password</label>
+    <p id="authError" class="neg auth-error" aria-live="polite"></p>
+    <div class="grid"><button id="authCancel" type="button" class="btn g" onclick="closeAuth()">Cancel</button><button id="authContinue" class="btn" type="submit">Confirm</button></div>
+  </form>
+</div>
 <div class="tg" id="tg" role="status" aria-live="polite"></div>
 <script src="app.js"></script>
 </body></html>

@@ -1,13 +1,13 @@
-# OT TRACKER 2.0
+# OT TRACKER 2.2
 
 Android / Capacitor source update for the original OT Tracker project. Runs offline.
 
 ## Deploy
 1. In the installed old app, Settings > Backup > Show / Copy. Store the complete JSON outside the app before upgrading.
 2. Extract this ZIP and upload its contents (including the hidden `.github` directory and `debug.keystore`) to the ROOT of the **same existing GitHub repository**. Do not make a nested project folder.
-3. Run the Build APK workflow; it will test the calculation logic, install dependencies, create the Android project and assemble the APK.
-4. Download the OT-Tracker-APK artifact. Install as an update, not an uninstall/reinstall. The package ID and debug signing key are unchanged, and the workflow still uses the GitHub run number as Android versionCode. It must be higher than the installed versionCode.
-5. On first use, choose your designation in Settings. If previous records are absent, paste the previous JSON or import the saved file, preview, and confirm restore. A restore replaces records and keeps a local pre-restore safety copy.
+3. Run the Build APK workflow; it will test the calculation logic, password protection and backup migration, install dependencies, assemble the APK, then verify its version, package identity and signing certificate.
+4. Download the OT-Tracker-APK artifact. Install as an update, not an uninstall/reinstall. The package ID and debug signing key are unchanged, and the workflow now uses Android versionCode 2,200,000 + GitHub run number, which is higher than the previous run-number-only scheme (assuming an older versionCode below this base). Continue using the same repository/workflow and a higher run number. The Android package installer still requires an equal signing certificate and a higher versionCode than the installed APK.
+5. On first launch after installing an updated build, the app checks for existing data on that device. It asks for permission before loading the previous records. Select Restore previous data to continue, or Start with blank data to archive the old data locally and open a new empty profile. A phone without previous data starts blank with the calculation rules intact. If previous records are absent despite having used the old app, paste the previous JSON or import the saved file, preview, and confirm restore. A restore replaces records and keeps a local pre-restore safety copy.
 
 ## Rules
 - OT rate = rounded-to-two-decimals (gross × basic percentage / divisor). Earnings use that rounded rate.
@@ -19,6 +19,21 @@ Android / Capacitor source update for the original OT Tracker project. Runs offl
 - New users start with blank name and designation. Existing explicitly saved names are retained.
 - Export JSON opens Android's share/save sheet or downloads a file in a compatible web browser. The original copy/paste backup method remains available.
 
+## V2.1 additions
+- Monthly graph displays the actual OT-hour data label on each bar.
+- Records shows a larger highlighted Total OT Hours card.
+- Bonus/arrear/leave encashment note is saved for the selected month and shown with that month in All Data. Notes are included in backup/restore.
+- In Settings, optionally set a 6–128-character password, confirm it, or change it after verifying the old password. Once enabled, edits/replacements/deletions of existing records/notes/salary entries, settings changes, backup copy/export, restore and erase require authentication. New entries and viewing remain available. For legacy monthly entries, nonzero amounts count as previously entered; V2.1 also tracks explicitly saved zero amounts.
+- The password verifier is salted PBKDF2-SHA-256 (600,000 iterations), stored separately from data and never exported; importing old or new backups does not change it. This is an in-app edit/access gate, not encrypted data or encrypted backup storage. Keep the password safe: there is no automatic recovery. Clearing/uninstalling the app removes local data and the password; do not do that without a verified backup.
+
+## V2.2 first-launch restore consent
+- The APK contains no employee-specific records or passwords. Name, designation, salary and records are blank on a fresh install; standard designation and calculation rules remain included.
+- When earlier data is detected on the same-device in-place update, select Restore previous data to load it, or explicitly confirm Start with blank data. The original data stays untouched until consent. If a password is configured, either choice requires it.
+- Blank start saves the old JSON in a device-local archive before resetting. Settings > Backup & restore > Recover previous installation previews an archive for later restoration. Archive creation must succeed before reset.
+- The build-specific release token is stamped before Android sync; after making a choice, later openings of the same build do not prompt again. Each new build asks again only if earlier data exists.
+- The consent system cannot recover data removed by Android uninstall/clear storage; use a separately saved JSON file for manual restore in that situation.
+- Package ID, signing key and original localStorage key remain identical to the old release.
+
 ## Validation
-Run `node tests/logic.test.cjs` from the project root. The regression test covers designation defaults, two-decimal rates, ON scenarios, data persistence, parameter updates and old-format backup/restore. It uses a JavaScript DOM/storage test harness, not a physical Android device.
-The actual Android APK build, mobile layout, and native file-share integration need verification through GitHub Actions and on a device.
+Run `node tests/logic.test.cjs`, `node tests/password.test.cjs` and `node tests/startup.test.cjs` from the project root. The regression test covers designation defaults, two-decimal rates, ON scenarios, data persistence, parameter updates and old-format backup/restore. It uses a JavaScript DOM/storage test harness, not a physical Android device.
+The build workflow additionally checks the actual APK package name, expected versionCode and signing certificate before uploading. The actual Android APK build, in-place installation, mobile layout, and native file-share integration need verification through GitHub Actions and on a device.
