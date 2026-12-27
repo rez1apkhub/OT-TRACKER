@@ -1,7 +1,7 @@
 'use strict';
 const K='ot_tracker_v2', SAFETY=K+'_before_restore', AUTH_KEY=K+'_password_v1';
 const APP_LOCK_KEY=K+'_app_lock_v1', LOCK_ATTEMPTS_KEY=K+'_app_lock_attempts_v1';
-const RELEASE='2.3.0.dev';
+const RELEASE='2.4.0.dev';
 const RELEASE_SEEN=K+'_accepted_release', ARCHIVES=K+'_previous_installations';
 const MN=['January','February','March','April','May','June','July','August','September','October','November','December'], DN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const DESIGNATIONS=['Trainee','Helper','Asst. Operator','Operator','Senior Operator','Coordinator','Sr. Coordinator','Sub-Assistant Engineer','Asst. Engineer','Sr. Asst. Engineer','Jr. Officer','Assistant Officer','Officer','Sr. Officer','Executive Officer','Sr. Executive Officer'];
@@ -105,183 +105,196 @@ const pOT=(m,y=YR)=>{const p=previous(m,y);return m===1&&y===2026&&!p.count?S.cf
 const paidNight=(m,y=YR)=>S.cfg.nightPay==='current'?stats(m,y).night:previous(m,y).night;
 const exp=(m,y=YR)=>{const a=mo(m,y);return money(gr(y)+pOT(m,y)+paidNight(m,y)+a.b-a.l-a.t-fixed(y))};
 let toastTimer;function toast(t){const e=$('tg');e.textContent=t;e.style.display='block';clearTimeout(toastTimer);toastTimer=setTimeout(()=>e.style.display='none',3200)}
-// Password verifier is stored separately from backup data so restoring any old
-// or new backup never resets or imports a password.
+// Device-only App PIN. No password prompts for ordinary app actions.
+// The legacy verifier can be read during upgrade; a successful new PIN write
+// supersedes it before removal. Backups and restores never touch these keys.
 const AUTH_ITERATIONS=600000;
-let authRecord=null,authFault=false,authPending=null,authMode='',authBusy=false,authEpoch=0,authEnableLock=false;
-function validVerifier(x){return obj(x)&&x.v===1&&x.iterations===AUTH_ITERATIONS&&typeof x.salt==='string'&&/^[0-9a-f]{32}$/.test(x.salt)&&typeof x.hash==='string'&&/^[0-9a-f]{64}$/.test(x.hash)}
-try{const a=localStorage.getItem(AUTH_KEY);if(a!==null){const parsed=JSON.parse(a);if(!validVerifier(parsed))throw Error('Invalid verifier');authRecord=parsed}}catch(e){authFault=true}
-// App lock preference and retry counters are device-only, never part of backups.
-// Existing edit-only password users opt in explicitly; no surprise lockout on update.
-let appLockOn=false, appLocked=false, unlockBusy=false, lockEpoch=0;
-let lockTries=0, lockUntil=0;
+const PIN_KEY=K+'_pin_v2';
+const validPin=p=>typeof p==='string'&&/^[0-9]{6,8}$/.test(p);
+function validVerifier(x){return obj(x)&&[1,2].includes(x.v)&&x.iterations===AUTH_ITERATIONS&&typeof x.salt==='string'&&/^[0-9a-f]{32}$/.test(x.salt)&&typeof x.hash==='string'&&/^[0-9a-f]{64}$/.test(x.hash)&&(x.v===1||typeof x.hint==='string'&&x.hint.length<=120)}
+let pinRecord=null,legacyVerifier=null,pinFault=false,appLocked=true;
+let unlockBusy=false,lockEpoch=0,lockTries=0,lockUntil=0;
+let pinGrant=null,devicePending=null,changeRequested=false,showHint=false,nativeActive=true;
+let lockMessage='',pendingImportText=null;
 try{
- const preference=localStorage.getItem(APP_LOCK_KEY);
- appLockOn=preference!==null&&preference!=='0';
-}catch(e){authFault=true;appLockOn=true}
+ const raw=localStorage.getItem(PIN_KEY);
+ if(raw!==null){const p=JSON.parse(raw);if(!validVerifier(p)||p.v!==2)throw Error('Invalid PIN');pinRecord=p}
+ else{
+  const old=localStorage.getItem(AUTH_KEY);
+  if(old!==null){const p=JSON.parse(old);if(!validVerifier(p)||p.v!==1)throw Error('Invalid legacy verifier');legacyVerifier=p}
+  else if(localStorage.getItem(APP_LOCK_KEY)==='1')throw Error('Old enabled lock has no verifier');
+ }
+}catch(e){pinFault=true}
 try{
  const retry=JSON.parse(localStorage.getItem(LOCK_ATTEMPTS_KEY)||'{}');
  if(Number.isInteger(retry.tries)&&retry.tries>=0)lockTries=Math.min(retry.tries,4);
  if(Number.isFinite(retry.until)&&retry.until>0)lockUntil=retry.until;
-}catch(e){/* Malformed retry metadata never destroys data or changes the lock preference. */}
-appLocked=appLockOn;
+}catch(e){}
 const toHex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
 const fromHex=h=>Uint8Array.from(h.match(/../g),x=>parseInt(x,16));
 async function passwordHash(password,salt){
- if(!globalThis.crypto?.subtle)throw Error('Secure password storage is unavailable on this device.');
+ if(!globalThis.crypto?.subtle)throw Error('Secure PIN storage is unavailable on this device.');
  const key=await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']);
  const bits=await crypto.subtle.deriveBits({name:'PBKDF2',salt:fromHex(salt),iterations:AUTH_ITERATIONS,hash:'SHA-256'},key,256);
  return toHex(new Uint8Array(bits));
 }
-async function matchesPassword(password,expected=authRecord){
+async function matchesPassword(password,expected=pinRecord||legacyVerifier){
  if(!expected||!validVerifier(expected))return false;
  const hash=await passwordHash(password,expected.salt);let diff=0;
  for(let i=0;i<hash.length;i++)diff|=hash.charCodeAt(i)^expected.hash.charCodeAt(i);
  return diff===0
 }
-async function makeVerifier(password){
- if(typeof password!=='string'||password.length<6||password.length>128||!password.trim())throw Error('Use 6–128 characters.');
- if(!globalThis.crypto?.subtle)throw Error('Secure password storage is unavailable on this device.');
+async function makeVerifier(pin,hint=''){
+ if(!validPin(pin))throw Error('Use 6–8 digits (0–9).');
  const salt=toHex(crypto.getRandomValues(new Uint8Array(16)));
- return {v:1,iterations:AUTH_ITERATIONS,salt,hash:await passwordHash(password,salt)}
+ return {v:2,iterations:AUTH_ITERATIONS,salt,hash:await passwordHash(pin,salt),hint}
 }
-function authBody(title,html){
- authEpoch++;authBusy=false;
- $('authTitle').textContent=title;$('authFields').innerHTML=html;$('authError').textContent='';
- $('authContinue').disabled=false;$('authCancel').disabled=false;
- $('authMod').classList.add('show');
- // Focus after the dialog is visible.
- const first=$('authFields').querySelector?.('input');if(first)first.focus()
-}
-function authPasswordField(id,label,autocomplete){return '<label for="'+id+'">'+label+'</label><input id="'+id+'" type="password" autocomplete="'+autocomplete+'" maxlength="128" spellcheck="false">'}
-function toggleAuthVisibility(checked){document.querySelectorAll('#authFields input[data-password], #authFields input[type=password], #authFields input[type=text]').forEach(e=>{e.type=checked?'text':'password';e.dataset.password='true'})}
-function requirePassword(action,accept,cancel=()=>{}){
- if(appLocked){cancel();return}
- if(authFault){toast('Password protection could not be read. No protected action was performed.');cancel();return}
- if(!authRecord){accept();return}
- if(authPending||authMode){cancel();return}
- authPending={accept,cancel};authMode='verify';
- authBody('Password required','<p class="mu sm">'+esc(action)+'</p>'+authPasswordField('authCurrent','Password','current-password'));
-}
-function openPasswordSettings(enableLock=false){
- if(appLocked)return;
- if(authFault){toast('Password verifier cannot be read. Back up data before seeking recovery.');return}
- if(authPending||authMode)return;
- authMode='set';authEnableLock=!!enableLock;
- authBody(authRecord?'Change password':'Set password',(authRecord?authPasswordField('authCurrent','Current password','current-password'):'')+
- authPasswordField('authNew','New password (6–128 characters)','new-password')+
- authPasswordField('authConfirm','Confirm new password','new-password')+
- '<p class="mu sm">Keep your password safe. There is no automatic password recovery in this offline app.</p>');
-}
-function closeAuth(accepted=false){
- const task=authPending;authEpoch++;authMode='';authPending=null;authBusy=false;authEnableLock=false;
- $('authFields').innerHTML='';$('authError').textContent='';$('authShow').checked=false;$('authMod').classList.remove('show');
- if(task){if(accepted)task.accept();else task.cancel()}
-}
-async function submitAuth(){
- if(appLocked||!authMode||authBusy)return;
- const epoch=authEpoch,mode=authMode,existing=authRecord;
- const current=existing?($('authCurrent')?.value||''):'';
- const next=mode==='set'?$('authNew').value:'',confirmNew=mode==='set'?$('authConfirm').value:'';
- if(mode==='set'&&(next!==confirmNew||next.length<6||next.length>128||!next.trim())){
-  $('authError').textContent=next!==confirmNew?'Passwords do not match.':'Use 6–128 characters.';return
- }
- authBusy=true;$('authContinue').disabled=true;$('authCancel').disabled=true;
- try{
-  if(existing&&!(await matchesPassword(current,existing))){if(epoch===authEpoch)$('authError').textContent='Incorrect password.';return}
-  if(mode==='set'){
-   const verifier=await makeVerifier(next);
-   if(epoch!==authEpoch)return;
-   localStorage.setItem(AUTH_KEY,JSON.stringify(verifier));authRecord=verifier;
-   const enable=authEnableLock;closeAuth();if(enable){applyAppLock(true)}else{render();toast(existing?'Password changed.':'Password protection enabled.')}
-  }else if(epoch===authEpoch)closeAuth(true)
- }catch(e){if(epoch===authEpoch)$('authError').textContent=e.message||'Password verification failed.'}
- finally{if(epoch===authEpoch){authBusy=false;$('authContinue').disabled=false;$('authCancel').disabled=false}}
-}
-// A locked session has no cancel action, no user data in the rendered DOM,
-// and no navigation; unlock uses the same existing salted password verifier.
+// Ordinary editing, backup and restore are available in an already-unlocked session.
+function withUnlocked(accept,cancel=()=>{}){if(appLocked){cancel();return}accept()}
 function lockRetrySeconds(){return Math.max(0,Math.ceil((lockUntil-Date.now())/1000))}
-function saveLockAttempts(){try{localStorage.setItem(LOCK_ATTEMPTS_KEY,JSON.stringify({tries:lockTries,until:lockUntil}))}catch(e){/* In-memory throttling remains active. */}}
+function saveLockAttempts(){try{localStorage.setItem(LOCK_ATTEMPTS_KEY,JSON.stringify({tries:lockTries,until:lockUntil}))}catch(e){}}
 function resetLockAttempts(){lockTries=0;lockUntil=0;saveLockAttempts()}
+function foreground(){return nativeActive&&document.visibilityState!=='hidden'}
+function pinField(id,label,autocomplete,legacy=false){return '<label for="'+id+'">'+label+'</label><input id="'+id+'" class="pin-input" type="password" '+(legacy?'maxlength="128"':'inputmode="numeric" pattern="[0-9]{6,8}" minlength="6" maxlength="8"')+' autocomplete="'+autocomplete+'" spellcheck="false" required>'}
+function recoveryInstructions(){return '<div class="recovery-guide"><b>PIN Recovery · বাংলা নির্দেশনা</b><p lang="bn">PIN ভুলে গেলে Show Hint দেখে মনে করার চেষ্টা করুন। মনে না পড়লে Forgot PIN → Verify Device Security চাপুন। ফোনের নিজস্ব Screen Lock (PIN, Pattern, Password বা সমর্থিত Fingerprint) দিয়ে পরিচয় যাচাই করুন। সফল হলে নতুন ৬–৮ সংখ্যার PIN ও Hint সেট করুন। ফোনে Screen Lock চালু থাকতে হবে। কোনো SMS, Internet বা Recovery Code প্রয়োজন নেই। OT ও বেতনের তথ্য অপরিবর্তিত থাকবে। অন্য কেউ ফোনের Screen Lock জানলে বা অনুমোদিত Fingerprint ব্যবহার করতে পারলে তিনিও App PIN reset করতে পারবেন।</p><b>English instructions</b><p>If you forget the App PIN, tap Show Hint. If you cannot recall it, select Forgot PIN → Verify Device Security. Confirm your phone screen lock using your device PIN, pattern, password, or supported fingerprint. After successful verification, set a new 6–8 digit App PIN and hint. A secure phone screen lock must be enabled. No SMS, internet or recovery code is required. Your OT and salary records remain unchanged. Anyone able to authenticate using your device screen lock can also reset your App PIN.</p></div>'}
 function renderAppLock(){
  document.body.classList.remove('home-mode');document.body.classList.add('app-lock-mode');
  $('ys').disabled=true;$('ys').style.display='none';$('ys').innerHTML='';
  $('nav').style.display='none';$('nav').innerHTML='';$('hn').textContent='Private workspace';
- const canUnlock=!!authRecord&&!authFault;
- $('v').innerHTML='<section class="card blue lock-card"><div class="lock-emblem" aria-hidden="true"><span></span></div><div class="lock-heading"><h2>App locked</h2><p class="mu sm">Your overtime and salary records are protected.</p></div>'+
- (canUnlock?'<form onsubmit="event.preventDefault();submitUnlock()" autocomplete="off"><label for="unlockPassword">Password</label><input id="unlockPassword" type="password" autocomplete="current-password" maxlength="128" spellcheck="false" required><label class="password-show"><input id="unlockShow" type="checkbox" onchange="toggleUnlockVisibility(this.checked)"> Show password</label><p id="unlockError" class="neg auth-error" aria-live="polite">'+(lockRetrySeconds()?'Try again in '+lockRetrySeconds()+' seconds.':'')+'</p><button id="unlockButton" class="btn unlock-btn" type="submit">Unlock OT Tracker</button></form>':'<p class="neg sm">Password verification is unavailable. Your existing data has not been erased. There is no automatic password recovery; use your external backup if recovery is necessary.</p>')+
- '<p class="mu lock-foot">Protected with your OT Tracker password.</p></section>';
+ let title,detail,content;
+ if(pinGrant){
+  title=pinGrant.kind==='change'?'Change App PIN':pinGrant.kind==='reset'?'Set a new App PIN':'Create your App PIN';
+  detail='Use 6–8 numeric digits. Your data will not change.';
+  content='<form onsubmit="event.preventDefault();submitNewPin()" autocomplete="off">'+
+    pinField('newPin','New PIN (6–8 digits)','new-password')+pinField('confirmPin','Confirm PIN','new-password')+
+    '<label for="newHint">Password hint (optional)</label><input id="newHint" type="text" maxlength="120" autocomplete="off" placeholder="A clue only you understand" value="'+esc(pinRecord?.hint||'')+'"><p class="mu sm">The hint is visible on the lock screen when requested. Do not include the actual PIN.</p>'+
+    '<label class="password-show"><input type="checkbox" onchange="togglePinVisibility(this.checked)"> Show PIN</label><p id="unlockError" class="neg auth-error" aria-live="polite">'+esc(lockMessage)+'</p><button id="unlockButton" class="btn unlock-btn" type="submit">Save PIN &amp; continue</button><button class="btn g lock-secondary" type="button" onclick="lockApp()">Cancel</button></form>';
+ }else if(devicePending){
+  title='Device verification';detail='Confirm your identity in the Android system dialog.';
+  content='<p class="mu sm">OT Tracker never reads or stores your phone screen-lock credential.</p><p id="unlockError" class="neg auth-error" aria-live="polite">'+esc(lockMessage)+'</p>';
+ }else if(pinRecord||legacyVerifier){
+  const legacy=!pinRecord,change=changeRequested&&!legacy;
+  title=legacy?'Upgrade your app lock':change?'Confirm your current PIN':'App locked';
+  detail=legacy?'Use your previous password once, or verify your device to create a new PIN.':'Your overtime and salary records are protected.';
+  content='<form onsubmit="event.preventDefault();submitUnlock()" autocomplete="off">'+pinField('unlockPassword',legacy?'Previous password':'App PIN','current-password',legacy)+
+   '<label class="password-show"><input type="checkbox" onchange="togglePinVisibility(this.checked)"> Show '+(legacy?'password':'PIN')+'</label><p id="unlockError" class="neg auth-error" aria-live="polite">'+esc(lockMessage||(lockRetrySeconds()?'Try again in '+lockRetrySeconds()+' seconds.':''))+'</p>'+
+   '<button id="unlockButton" class="btn unlock-btn" type="submit">'+(change?'Confirm PIN':legacy?'Verify previous password':'Unlock OT Tracker')+'</button></form>'+
+   (pinRecord?'<button class="btn g lock-secondary" onclick="toggleHint()">'+(showHint?'Hide Hint':'Show Hint')+'</button>'+(showHint?'<div class="pin-hint">'+esc(pinRecord.hint||'No hint was set.')+'</div>':''):'')+
+   '<button class="btn g lock-secondary" onclick="beginDeviceVerification()">Forgot PIN → Verify Device Security</button>'+
+   (change?'<button class="btn g lock-secondary" onclick="lockApp()">Cancel PIN change</button>':'');
+ }else{
+  title=pinFault?'Recover your App PIN':'Secure your OT Tracker';
+  detail=pinFault?'PIN information could not be read. Your OT and salary data are not erased.':'Set a 6–8 digit App PIN before accessing your records.';
+  content='<p class="mu sm">First verify the phone screen lock. If no screen lock is set, enable a PIN, pattern or password in Android Settings and return.</p><p id="unlockError" class="neg auth-error" aria-live="polite">'+esc(lockMessage)+'</p><button class="btn unlock-btn" onclick="beginDeviceVerification()">Verify Device Security</button>';
+ }
+ $('v').innerHTML='<section class="card blue lock-card"><div class="lock-emblem" aria-hidden="true"><span></span></div><div class="lock-heading"><h2>'+title+'</h2><p class="mu sm">'+detail+'</p></div>'+content+'<p class="mu lock-foot">Offline · PIN &amp; device security</p></section>';
  window.scrollTo(0,0)
 }
-function toggleUnlockVisibility(checked){const e=$('unlockPassword');if(e)e.type=checked?'text':'password'}
-function lockApp(){
- if(!appLockOn)return;
- // Invalidate in-flight verification even if already locked (e.g. app paused during hashing).
- appLocked=true;lockEpoch++;unlockBusy=false;
- // Cancel pending password-authorized actions, and discard sensitive open sheets.
- if(authMode||authPending)closeAuth(false);
+function togglePinVisibility(checked){for(const id of ['unlockPassword','newPin','confirmPin']){const e=$(id);if(e)e.type=checked?'text':'password'}}
+function toggleHint(){if(!appLocked||!pinRecord||unlockBusy||devicePending||pinGrant)return;showHint=!showHint;renderAppLock()}
+function lockApp(preserveDevice=false){
+ appLocked=true;lockEpoch++;unlockBusy=false;pinGrant=null;changeRequested=false;showHint=false;lockMessage='';
+ if(!preserveDevice)devicePending=null;
  cl();$('sh').innerHTML='';ed=null;
  clearTimeout(toastTimer);$('tg').textContent='';$('tg').style.display='none';
  renderAppLock()
 }
+function finishUnlock(){
+ if(!foreground())return lockApp();
+ resetLockAttempts();appLocked=false;pinGrant=null;devicePending=null;changeRequested=false;showHint=false;
+ lockEpoch++;unlockBusy=false;lockMessage='';render();
+ if(pendingImportText&&!pendingPrevious){const raw=pendingImportText;pendingImportText=null;try{previewRestore(migrate(JSON.parse(raw)))}catch(e){toast('Invalid backup: '+e.message)}}
+}
 async function submitUnlock(){
- if(!appLocked||unlockBusy||authFault||!authRecord)return;
- const input=$('unlockPassword'),error=$('unlockError'),button=$('unlockButton');
- if(!input||!error||!button)return;
- const wait=lockRetrySeconds();
- if(wait){input.value='';error.textContent='Too many attempts. Try again in '+wait+' seconds.';return}
+ if(!appLocked||unlockBusy||devicePending||pinGrant||(!pinRecord&&!legacyVerifier)||!foreground())return;
+ const input=$('unlockPassword'),error=$('unlockError'),button=$('unlockButton');if(!input||!error||!button)return;
+ const wait=lockRetrySeconds();if(wait){input.value='';error.textContent='Too many attempts. Try again in '+wait+' seconds.';return}
  const value=input.value;input.value='';
- if(!value){error.textContent='Enter your password.';return}
- const epoch=lockEpoch;unlockBusy=true;button.disabled=true;error.textContent='Verifying…';
+ if(!value)return;const epoch=lockEpoch,record=pinRecord||legacyVerifier;unlockBusy=true;button.disabled=true;error.textContent='Verifying…';
  try{
-  const ok=await matchesPassword(value);
-  if(epoch!==lockEpoch||!appLocked)return;
+  const ok=(!pinRecord||validPin(value))&&await matchesPassword(value,record);
+  if(epoch!==lockEpoch||!appLocked||!foreground())return;
   if(!ok){
    lockTries++;
    if(lockTries>=5){lockTries=0;lockUntil=Date.now()+30000;error.textContent='Too many attempts. Try again in 30 seconds.'}
-   else error.textContent='Incorrect password.';
+   else error.textContent=pinRecord?'Incorrect PIN.':'Incorrect previous password.';
    saveLockAttempts();return
   }
-  // A background transition must never unlock the app while it is hidden.
-  if(document.visibilityState==='hidden'){lockApp();return}
-  resetLockAttempts();appLocked=false;lockEpoch++;unlockBusy=false;
-  render();toast('App unlocked.')
- }catch(e){if(epoch===lockEpoch)error.textContent='Password verification unavailable. Try again.'}
+  resetLockAttempts();
+  if(!pinRecord){unlockBusy=false;await beginDeviceVerification();return}
+  if(changeRequested){pinGrant={kind:'change',until:Date.now()+180000};unlockBusy=false;lockMessage='';renderAppLock();return}
+  finishUnlock()
+ }catch(e){if(epoch===lockEpoch)error.textContent='PIN verification unavailable. Try again.'}
  finally{if(epoch===lockEpoch){unlockBusy=false;button.disabled=false}}
 }
-function applyAppLock(enabled){
- if(appLocked||authFault||!authRecord)return;
- try{localStorage.setItem(APP_LOCK_KEY,enabled?'1':'0')}catch(e){render();toast('App lock setting could not be saved.');return}
- appLockOn=enabled;resetLockAttempts();
- if(enabled)lockApp();else{render();toast('App lock disabled. Password protection for edits and backups remains enabled.')}
+function devicePlugin(){
+ const cap=window.Capacitor;
+ if(!cap?.isNativePlatform?.()||cap.getPlatform?.()!=='android')return null;
+ if(typeof cap.registerPlugin==='function')return cap.registerPlugin('DeviceSecurity');
+ return cap.Plugins?.DeviceSecurity||null
 }
-function setAppLock(enabled){
- if(appLocked||authFault||enabled===appLockOn)return;
- if(enabled&&!authRecord){openPasswordSettings(true);return}
- requirePassword(enabled?'Enable app lock':'Disable app lock',()=>applyAppLock(enabled))
+function completeDeviceVerification(){
+ const request=devicePending;
+ if(!request?.verified||!foreground()||!appLocked)return;
+ devicePending=null;
+ if(Date.now()>request.until){lockMessage='Verification expired. Please try again.';renderAppLock();return}
+ pinGrant={kind:request.kind,until:Date.now()+180000};lockMessage='';renderAppLock()
 }
+async function beginDeviceVerification(){
+ if(!appLocked||devicePending||pinGrant||unlockBusy||!foreground())return;
+ let bridge;try{bridge=devicePlugin()}catch(e){bridge=null}
+ if(!bridge?.verify){lockMessage='Android device verification is unavailable. Open the installed OT Tracker app.';renderAppLock();return}
+ const request={kind:pinRecord||pinFault?'reset':'setup',verified:false,until:0};
+ lockEpoch++;unlockBusy=false;showHint=false;changeRequested=false;lockMessage='';devicePending=request;renderAppLock();
+ try{
+  const result=await bridge.verify();
+  if(devicePending!==request||!appLocked)return;
+  if(result?.verified!==true)throw Error('Device verification was not successful.');
+  request.verified=true;request.until=Date.now()+60000;completeDeviceVerification()
+ }catch(e){
+  if(devicePending!==request)return;
+  devicePending=null;lockMessage=e.code==='NO_SCREEN_LOCK'?'Enable a secure Screen Lock in Android Settings, then try again.':'Device verification cancelled or unavailable. Try again.';renderAppLock()
+ }
+}
+async function submitNewPin(){
+ if(!appLocked||!pinGrant||unlockBusy||!foreground())return;
+ const grant=pinGrant,epoch=lockEpoch,error=$('unlockError'),button=$('unlockButton');
+ if(Date.now()>grant.until){lockApp();lockMessage='Verification expired. Please try again.';renderAppLock();return}
+ const pin=$('newPin')?.value||'',confirmation=$('confirmPin')?.value||'',hint=String($('newHint')?.value||'').trim();
+ if(!validPin(pin)){error.textContent='PIN must contain 6–8 digits (0–9).';return}
+ if(pin!==confirmation){error.textContent='PINs do not match.';return}
+ if(hint.length>120||hint.includes(pin)){error.textContent='Choose a hint that does not reveal your PIN (max 120 characters).';return}
+ unlockBusy=true;button.disabled=true;error.textContent='Saving securely…';
+ try{
+  const next=await makeVerifier(pin,hint);
+  if(epoch!==lockEpoch||pinGrant!==grant||!foreground()||Date.now()>grant.until)return;
+  localStorage.setItem(PIN_KEY,JSON.stringify(next));pinRecord=next;legacyVerifier=null;pinFault=false;
+  // New record is the sole source of truth; cleanup cannot remove the new verifier.
+  try{localStorage.removeItem(AUTH_KEY);localStorage.removeItem(APP_LOCK_KEY)}catch(e){}
+  finishUnlock()
+ }catch(e){if(epoch===lockEpoch)error.textContent='Could not save PIN. Your previous data and security are unchanged.'}
+ finally{if(epoch===lockEpoch){unlockBusy=false;button.disabled=false}}
+}
+function openPinSettings(){if(appLocked||!pinRecord)return;lockApp();changeRequested=true;renderAppLock()}
 function appLockSettings(){
- const state=appLockOn?'Enabled':'Off';
- return '<section class="card violet"><div class="row"><b>App lock</b><span class="sm '+(appLockOn?'pos':'mu')+'">'+state+'</span></div><p class="mu sm">Require your password when opening the app or returning from the background.</p><div class="grid">'+
- '<button class="btn '+(appLockOn?'g':'')+'" onclick="setAppLock('+(!appLockOn)+')" '+(authFault?'disabled':'')+'>'+(appLockOn?'Disable app lock':'Enable app lock')+'</button>'+
- (appLockOn?'<button class="btn g" onclick="lockApp()">Lock now</button>':'')+'</div><p class="mu sm">Uses the same password as edit and backup protection. Lock settings stay on this device.</p></section>'
+ return '<section class="card violet"><div class="row"><b>App PIN &amp; Security</b><span class="sm pos">Always on</span></div><p class="mu sm">A 6–8 digit App PIN is required whenever opening or returning to the app. No additional password is required for editing, backup or restore.</p><div class="grid"><button class="btn g" onclick="openPinSettings()">Change PIN / hint</button><button class="btn" onclick="lockApp()">Lock now</button></div>'+recoveryInstructions()+'</section>'
 }
 function installAppLockLifecycle(){
- document.addEventListener?.('visibilitychange',()=>{if(document.visibilityState==='hidden')lockApp()});
+ const background=()=>lockApp(!!devicePending);
+ const resume=()=>{nativeActive=true;if(devicePending)completeDeviceVerification();else if(!appLocked)lockApp()};
+ document.addEventListener?.('visibilitychange',()=>{if(document.visibilityState==='hidden')background();else completeDeviceVerification()});
  window.addEventListener?.('pagehide',()=>lockApp());
- // Capacitor App supplies native Android background and resume notifications,
- // in addition to the WebView visibility event.
  try{
   const app=window.Capacitor?.Plugins?.App;
   if(app?.addListener){
-   for(const [event,handler] of [['appStateChange',state=>{if(!state.isActive)lockApp()}],['pause',()=>lockApp()],['resume',()=>lockApp()]]){
+   for(const [event,handler] of [['appStateChange',state=>{if(state.isActive){nativeActive=true;completeDeviceVerification()}else{nativeActive=false;background()}}],['pause',()=>{nativeActive=false;background()}],['resume',resume]]){
     Promise.resolve(app.addListener(event,handler)).catch(()=>{})
    }
   }
- }catch(e){/* WebView visibility listener remains available. */}
+ }catch(e){}
 }
 function protectSetting(action,change,after,undo){
- requirePassword(action,()=>{if(update(change)){if(after)after()}else if(undo)undo()},undo)
+ withUnlocked(()=>{if(update(change)){if(after)after()}else if(undo)undo()},undo)
 }
 function sy(v){YR=+v;M=YR===new Date().getFullYear()?new Date().getMonth()+1:1;render()}
 function go(t){if(!ready()||locked)t='set';tab=t;render()}
@@ -308,7 +321,7 @@ function renderStartupConsent(){
 }
 function acceptPrevious(){
  if(!pendingPrevious)return;
- requirePassword('Restore previous installation data',()=>{
+ withUnlocked(()=>{
   if(!pendingPrevious)return;
   const previous=pendingPrevious.data;
   if(!markReleaseSeen()){toast('Could not save your choice. Previous data remains unchanged.');return}
@@ -324,8 +337,8 @@ function archiveList(){
  return items
 }
 function startBlank(){
- if(!pendingPrevious||!confirm('Start with blank data? Your previous data will be archived on this device for later recovery.'))return;
- requirePassword('Start with blank data',()=>{
+ if(appLocked||!pendingPrevious||!confirm('Start with blank data? Your previous data will be archived on this device for later recovery.'))return;
+ withUnlocked(()=>{
   if(!pendingPrevious)return;
   try{
    const archives=archiveList(),raw=pendingPrevious.raw;
@@ -334,11 +347,11 @@ function startBlank(){
    localStorage.setItem(ARCHIVES,JSON.stringify(archives));
    localStorage.setItem(K,JSON.stringify(SEED));
   }catch(e){toast('Could not archive or reset data. Previous data was not erased.');return}
-  S=clone(SEED);pendingPrevious=null;locked=false;startupError='';markReleaseSeen();go('set');toast('Started with blank data. Previous data is archived.')
+  S=clone(SEED);pendingPrevious=null;pendingImportText=null;locked=false;startupError='';markReleaseSeen();go('set');toast('Started with blank data. Previous data is archived.')
  })
 }
 function recoverPrevious(){
- requirePassword('Recover previous installation data',()=>{
+ withUnlocked(()=>{
   try{
    const list=archiveList();if(!list.length)return toast('No previous installation archive found.');
    $('sh').innerHTML='<div class="row"><b>Previous installation archives</b><button class="close" onclick="cl()" aria-label="Close">✕</button></div><p class="mu sm">Choose an archived copy to preview before restoring.</p>'+list.map((a,i)=>{const d=migrate(JSON.parse(a.raw));return '<button class="btn g archive-choice" onclick="previewArchived('+i+')">'+esc(new Date(a.at).toLocaleString())+' · '+Object.keys(d.rec).length+' OT records</button>'}).join('');
@@ -346,7 +359,7 @@ function recoverPrevious(){
   }catch(e){toast('Previous installation archive could not be read.')}
  })
 }
-function previewArchived(i){try{const a=archiveList()[i];if(a)previewRestore(migrate(JSON.parse(a.raw)))}catch(e){toast('Archived backup cannot be restored.')}}
+function previewArchived(i){if(appLocked)return;try{const a=archiveList()[i];if(a)previewRestore(migrate(JSON.parse(a.raw)))}catch(e){toast('Archived backup cannot be restored.')}}
 function monthStep(delta){M+=delta;if(M===0){M=12;YR--}if(M===13){M=1;YR++}render()}
 function mp(){return '<div class="mp"><button aria-label="Previous month" onclick="monthStep(-1)">‹</button><b class="month">'+MN[M-1]+' '+YR+'</b><button aria-label="Next month" onclick="monthStep(1)">›</button></div>'}
 const kpi=(label,value,color='aqua')=>'<div class="kpi '+color+'"><span class="mu sm">'+label+'</span><b>'+value+'</b></div>';
@@ -371,7 +384,7 @@ function monthlyChange(key,k,value){
  const row=S.mon[key],entered=!!(row?.entered?.[k]||row?.[k]);
  if(row&&row[k]===value&&entered)return;
  const apply=()=>{if(update(s=>{const a=s.mon[key]||(s.mon[key]={b:0,l:0,t:0,r:0,note:'',entered:{}});a.entered=a.entered||{};a[k]=value;a.entered[k]=true}))render();else render()};
- if(entered)requirePassword(k==='note'?'Edit bonus note':'Edit existing salary entry',apply,render);else apply()
+ withUnlocked(apply,render)
 }
 function saveSalary(k,v){if(!['b','l','t','r'].includes(k))return;const n=v===''?0:Number(v);if(!numeric(n,-1e12)){toast('Enter a valid amount.');render();return}monthlyChange(mk(M),k,money(n))}
 function saveBonusNote(v){monthlyChange(mk(M),'note',String(v).trim().slice(0,500))}
@@ -405,26 +418,27 @@ function saveInterval(k,e){if(!numeric(e.value,0,1440)){toast('Enter 0–1440 mi
 function set(){
  const c=S.cfg,setup=!ready(),desc=setup?'Select your designation to enable your tracker.':'Designation automatically sets the applicable salary rules.';
  return (startupError?'<section class="card gold"><b>Data recovery required</b><p>'+esc(startupError)+'</p></section>':'')+
- '<section class="card blue"><div class="row"><b>'+(setup?'Welcome · Profile setup':'Personal profile')+'</b><span class="mu sm">V2.3.0</span></div><p class="mu sm">'+desc+'</p><label for="sn">Full name</label><input id="sn" placeholder="Enter your name" maxlength="80" value="'+esc(c.name)+'" onchange="saveName(this)"><label for="designation">Designation</label><select id="designation" onchange="chooseDesignation(this)"><option value="" '+(!ready()?'selected':'')+' disabled>Select your designation</option>'+DESIGNATIONS.map(d=>'<option '+(d===c.designation?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select><label for="gross">Gross salary · '+YR+' (৳)</label><input id="gross" type="number" step="0.01" inputmode="decimal" min="0" value="'+(gr()||'')+'" placeholder="Enter gross salary" onchange="saveGross(this)"><p class="mu sm">Gross salary applies from '+YR+' onward until a later year is configured.</p><button class="btn" onclick="go(\'home\')" '+(!ready()||locked?'disabled':'')+'> '+(setup?'Continue':'Open dashboard')+'</button></section>'+
+ '<section class="card blue"><div class="row"><b>'+(setup?'Welcome · Profile setup':'Personal profile')+'</b><span class="mu sm">V2.4.0</span></div><p class="mu sm">'+desc+'</p><label for="sn">Full name</label><input id="sn" placeholder="Enter your name" maxlength="80" value="'+esc(c.name)+'" onchange="saveName(this)"><label for="designation">Designation</label><select id="designation" onchange="chooseDesignation(this)"><option value="" '+(!ready()?'selected':'')+' disabled>Select your designation</option>'+DESIGNATIONS.map(d=>'<option '+(d===c.designation?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select><label for="gross">Gross salary · '+YR+' (৳)</label><input id="gross" type="number" step="0.01" inputmode="decimal" min="0" value="'+(gr()||'')+'" placeholder="Enter gross salary" onchange="saveGross(this)"><p class="mu sm">Gross salary applies from '+YR+' onward until a later year is configured.</p><button class="btn" onclick="go(\'home\')" '+(!ready()||locked?'disabled':'')+'> '+(setup?'Continue':'Open dashboard')+'</button></section>'+
  '<section class="card teal"><b>Salary calculation parameters</b><div class="grid">'+numberField('bp','Basic % of gross',0,100)+numberField('dv','OT divisor (hours)',0.01)+'</div><div class="grid">'+numberField('conv','Conveyance deduction (৳)')+numberField('pf','PF % of basic',0,100)+'</div>'+numberField('prev','Dec 2025 OT paid in Jan 2026 (৳)')+
  '<div class="fl"><span>Calculated basic salary</span><b id="basicLabel">'+cash(basic())+'</b></div><div class="fl"><span>OT rate / hour (rounded to 2 decimals)</span><b id="rateLabel" class="pos">'+cash(rate())+'</b></div><button class="btn g" style="margin-top:8px" onclick="resetDefaults()" '+(!ready()?'disabled':'')+'>Reset designation defaults</button><p class="mu sm">Changes apply to all reports, including existing records. Gross salary is stored by year.</p></section>'+
  '<section class="card violet"><b>Over Night (ON) rules</b><div class="grid"><div><label for="onStart">Start · first day</label><input id="onStart" type="time" value="'+c.onStart+'" onchange="saveTime(\'onStart\',this)"></div><div><label for="onEnd">End · next day</label><input id="onEnd" type="time" value="'+c.onEnd+'" onchange="saveTime(\'onEnd\',this)"></div></div>'+
  '<div class="grid">'+numberField('duty','Current general-day duty (h)',0,24)+numberField('nextDuty','Next general-day duty (h)',0,24)+'</div>'+
  '<div class="grid">'+INTERVALS.map(([k,l])=>'<div><label for="i_'+k+'">'+l+' (min)</label><input type="number" id="i_'+k+'" inputmode="numeric" min="0" max="1440" step="1" value="'+c.intervals[k]+'" onchange="saveInterval(\''+k+'\',this)"></div>').join('')+'</div>'+line('Total ON duration','<span id="onDurationLabel">'+fmt(onCalc('s','s').duration/60)+' hours</span>')+line('Total interval','<span id="onIntervalLabel">'+fmt(onBreak()/60)+' hours</span>')+numberField('nightBill','Additional night bill per ON duty (৳)')+'<label for="nightPay">Night bill paid in salary</label><select id="nightPay" onchange="saveNightPay(this)"><option value="next" '+(c.nightPay==='next'?'selected':'')+'>Following month</option><option value="current" '+(c.nightPay==='current'?'selected':'')+'>Same month</option></select><p class="mu sm">Friday and Saturday default to Holiday; change either date when entering ON duty. Existing ON records follow these settings.</p></section>'+
- '<section class="card blue"><div class="row"><b>Password protection</b><span class="sm '+(authRecord?'pos':'mu')+'">'+(authFault?'Unavailable':authRecord?'Enabled':'Not set')+'</span></div><p class="mu sm">Protect edits, deletes, settings, backup and restore. Once unlocked, viewing and adding new entries do not need extra password confirmation.</p><button class="btn g" onclick="openPasswordSettings()" '+(authFault?'disabled':'')+'>'+(authRecord?'Change password':'Set password')+'</button><p class="mu sm">Password stays on this device and is not included in backups.</p></section>'+appLockSettings()+
+ appLockSettings()+
  '<section class="card"><b>Backup & restore</b><p class="mu sm">Works with the previous version’s JSON text and new backup files. Restore replaces existing records.</p><label for="bk">Backup JSON</label><textarea id="bk" rows="4" placeholder="Paste your previous backup here"></textarea><div class="grid" style="margin-top:8px"><button class="btn g" onclick="bk()">Show / Copy</button><button class="btn" onclick="rs()">Preview restore</button><button class="btn g" onclick="downloadBackup()">Export JSON</button><button class="btn g" onclick="$(\'importFile\').click()">Import file</button></div><input id="importFile" type="file" accept=".json,.txt,application/json,text/plain" hidden onchange="importFile(this)"><div class="grid" style="margin-top:8px"><button class="btn g" onclick="restoreSafety()">Restore safety backup</button><button class="btn d" onclick="eraseAll()">Erase all data</button></div>'+(hasArchives()?'<button class="btn g archive-choice" onclick="recoverPrevious()">Recover previous installation</button>':'')+'</section>'
 }
-function backupText(){if(locked)return localStorage.getItem(K)||JSON.stringify(S);return JSON.stringify(S)}
-function bk(){requirePassword('Show or copy backup',copyBackup)}
-async function copyBackup(){const t=$('bk');t.value=backupText();t.focus();t.select();try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(t.value);toast('Backup copied');return}}catch(e){}if(appLocked)return;try{if(document.execCommand('copy'))toast('Backup copied');else toast('Select and copy the backup text.')}catch(e){toast('Select and copy the backup text.')}}
-function downloadBackup(){requirePassword('Export backup file',exportBackup)}
+function backupText(){if(appLocked)return '';if(locked)return localStorage.getItem(K)||JSON.stringify(S);return JSON.stringify(S)}
+function bk(){withUnlocked(copyBackup)}
+async function copyBackup(){if(appLocked)return;const t=$('bk');if(!t)return;t.value=backupText();t.focus();t.select();try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(t.value);toast('Backup copied');return}}catch(e){}if(appLocked)return;try{if(document.execCommand('copy'))toast('Backup copied');else toast('Select and copy the backup text.')}catch(e){toast('Select and copy the backup text.')}}
+function downloadBackup(){withUnlocked(exportBackup)}
 async function exportBackup(){
+ if(appLocked)return;
  const data=backupText(),name='OT-Tracker-Backup-'+todayS()+'.json';
  try{const cap=window.Capacitor;if(cap?.isNativePlatform?.()&&cap.Plugins?.Filesystem&&cap.Plugins?.Share){const f=await cap.Plugins.Filesystem.writeFile({path:name,data,directory:'CACHE',encoding:'utf8'});if(appLocked)return;await cap.Plugins.Share.share({title:'OT Tracker Backup',files:[f.uri],dialogTitle:'Save or share backup'});return}}catch(e){toast('File sharing unavailable. Use Show / Copy.');return}
  if(appLocked)return;const url=URL.createObjectURL(new Blob([data],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)
 }
-async function importFile(input){const file=input.files?.[0];if(!file)return;if(file.size>20*1024*1024){toast('Backup is too large.');input.value='';return}try{const text=await file.text();if(appLocked)return;const field=$('bk');if(!field)return;field.value=text;rs()}catch(e){toast('Could not read file.')}input.value=''}
-function rs(){const raw=$('bk').value;requirePassword('Restore backup',()=>{try{const d=migrate(JSON.parse(raw));previewRestore(d)}catch(e){toast('Invalid backup: '+e.message)}})}
+async function importFile(input){const file=input.files?.[0];if(!file)return;if(file.size>20*1024*1024){toast('Backup is too large.');input.value='';return}try{const text=await file.text();if(appLocked){pendingImportText=text;return}const field=$('bk');if(!field)return;field.value=text;rs()}catch(e){toast('Could not read file.')}input.value=''}
+function rs(){if(appLocked)return;const raw=$('bk').value;withUnlocked(()=>{try{const d=migrate(JSON.parse(raw));previewRestore(d)}catch(e){toast('Invalid backup: '+e.message)}})}
 let pendingRestore=null;
 function previewRestore(d){if(appLocked)return;pendingRestore=d;
  $('sh').innerHTML='<div class="row"><b>Restore preview</b><button class="close" onclick="cl()" aria-label="Close">✕</button></div><p class="mu">This will replace your current data. A safety copy of the current data will be saved first.</p>'+line('Name',esc(d.cfg.name||'Not set'))+line('Designation',esc(d.cfg.designation||'Select after restore'))+line('Daily OT records',Object.keys(d.rec).length)+line('Over Night records',Object.values(d.rec).filter(isON).length)+line('Monthly salary entries',Object.keys(d.mon).length)+line('Salary years',Object.keys(d.gy).length)+'<button class="btn" style="margin-top:12px" onclick="applyRestore()">Confirm restore</button><button class="btn g" style="margin-top:8px" onclick="cl()">Cancel</button>';
@@ -433,8 +447,8 @@ function previewRestore(d){if(appLocked)return;pendingRestore=d;
 function applyRestore(){if(appLocked||!pendingRestore)return;
  try{const old=localStorage.getItem(K)||JSON.stringify(S);localStorage.setItem(SAFETY,old);localStorage.setItem(K,JSON.stringify(pendingRestore));S=pendingRestore;locked=false;startupError='';pendingRestore=null;markReleaseSeen();cl();go('set');toast('Backup restored successfully.')}catch(e){toast('Restore failed; original data retained.')}
 }
-function restoreSafety(){requirePassword('Restore safety backup',()=>{try{const d=localStorage.getItem(SAFETY);if(!d)return toast('No safety backup found.');previewRestore(migrate(JSON.parse(d)))}catch(e){toast('Safety backup cannot be restored.')}})}
-function eraseAll(){if(!confirm('Erase ALL records, salary entries and settings? A safety copy will be kept.'))return;requirePassword('Erase all data',()=>{try{localStorage.setItem(SAFETY,localStorage.getItem(K)||JSON.stringify(S));localStorage.setItem(K,JSON.stringify(SEED));S=clone(SEED);locked=false;startupError='';go('set');toast('Data reset.')}catch(e){toast('Reset failed. Data was not erased.')}})}
+function restoreSafety(){withUnlocked(()=>{try{const d=localStorage.getItem(SAFETY);if(!d)return toast('No safety backup found.');previewRestore(migrate(JSON.parse(d)))}catch(e){toast('Safety backup cannot be restored.')}})}
+function eraseAll(){if(appLocked||!confirm('Erase ALL records, salary entries and settings? A safety copy will be kept.'))return;withUnlocked(()=>{try{localStorage.setItem(SAFETY,localStorage.getItem(K)||JSON.stringify(S));localStorage.setItem(K,JSON.stringify(SEED));S=clone(SEED);locked=false;startupError='';go('set');toast('Data reset.')}catch(e){toast('Reset failed. Data was not erased.')}})}
 const RL={g:{p:[['16:00','20:00',.5],['16:00','21:30',.5],['16:00','23:15',1]]},s:{p:[['07:00','16:00',1],['07:00','20:00',1.5],['07:00','21:30',2],['07:00','23:15',2]]},f:{p:[['07:00','17:00',1.5],['07:00','20:00',2],['07:00','21:30',2.5]]}};
 const tsel=(id,v)=>{const [h,m]=v.split(':');return '<div class="tp"><select id="'+id+'h" aria-label="Hour" onchange="pv()">'+Array.from({length:24},(_,i)=>'<option '+(pad(i)===h?'selected':'')+'>'+pad(i)+'</option>').join('')+'</select><b>:</b><select id="'+id+'m" aria-label="Minute" onchange="pv()">'+Array.from({length:60},(_,i)=>'<option '+(pad(i)===m?'selected':'')+'>'+pad(i)+'</option>').join('')+'</select></div>'};
 const gT=id=>$(id+'h').value+':'+$(id+'m').value;
@@ -477,9 +491,9 @@ function sd(){
  else{const s=gT('fs'),e=gT('fe'),i=$('fi').value;if(!numeric(i,0,24)||+i>hrs(s,e,0))return toast('Break must be within the duty duration.');r=[s,e,+i,DT]}
  if(S.rec[d]&&d!==ed&&!confirm('Replace the existing record for '+d+'?'))return;
  const original=ed,apply=()=>{if(update(s=>{if(original&&original!==d)delete s.rec[original];s.rec[d]=r})){YR=+d.slice(0,4);M=+d.slice(5,7);cl();go('rec');toast('Record saved.')}};
- if(original||S.rec[d])requirePassword('Edit or replace existing OT record',apply);else apply()
+ if(original||S.rec[d])withUnlocked(apply);else apply()
 }
-function dl(){const d=ed;if(d&&confirm('Delete this record?'))requirePassword('Delete existing OT record',()=>{if(update(s=>delete s.rec[d])){cl();render();toast('Record deleted.')}})}
+function dl(){if(appLocked)return;const d=ed;if(d&&confirm('Delete this record?'))withUnlocked(()=>{if(update(s=>delete s.rec[d])){cl();render();toast('Record deleted.')}})}
 function cl(){$('mod').classList.remove('show');pendingRestore=null}
 installAppLockLifecycle();
 go(ready()?'home':'set');

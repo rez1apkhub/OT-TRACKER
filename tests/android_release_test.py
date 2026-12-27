@@ -24,8 +24,8 @@ class AndroidReleaseTests(unittest.TestCase):
             gradle.write_text('android {\n  defaultConfig {\n    applicationId "com.rezwan.ottracker"\n    versionCode 1\n    versionName "1.0"\n  }\n}\n')
             configure_gradle(root, 4)
             text = gradle.read_text()
-            self.assertIn("versionCode 2300004", text)
-            self.assertIn('versionName "2.3.0.4"', text)
+            self.assertIn("versionCode 2400004", text)
+            self.assertIn('versionName "2.4.0.4"', text)
             self.assertIn("storeFile rootProject.file('../debug.keystore')", text)
             self.assertIn("keyAlias 'androiddebugkey'", text)
             self.assertIn("storeType 'PKCS12'", text)
@@ -33,7 +33,7 @@ class AndroidReleaseTests(unittest.TestCase):
             configure_gradle(root, 5)
             text = gradle.read_text()
             self.assertEqual(text.count(SIGNING_START), 1)
-            self.assertIn("versionCode 2300005", text)
+            self.assertIn("versionCode 2400005", text)
             self.assertGreater(BASE_VERSION_CODE + 1, 2201005)
 
     def test_identity_matches_and_rejects_mismatch(self):

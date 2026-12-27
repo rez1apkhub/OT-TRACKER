@@ -5,6 +5,8 @@ const store=new Map(),els=new Map(), messages=[];
 function el(id){if(!els.has(id)){const cl=new Set();els.set(id,{value:'',textContent:'',innerHTML:'',style:{},classList:{add:x=>cl.add(x),remove:x=>cl.delete(x),contains:x=>cl.has(x),toggle:(x,b)=>b?cl.add(x):cl.delete(x)},focus(){},select(){}})}return els.get(id)}
 const ctx=vm.createContext({console,Date,JSON,Math,Number,Set,Object,Array,localStorage:{getItem:k=>store.get(k)||null,setItem:(k,v)=>store.set(k,v)},document:{getElementById:el,body:el('body'),querySelectorAll:()=>[],execCommand:()=>true},window:{scrollTo:()=>{}},navigator:{},setTimeout:()=>0,clearTimeout:()=>{},confirm:()=>true});
 vm.runInContext(source,ctx);
+// Domain test fixture: already unlocked session; authentication is tested separately.
+vm.runInContext("appLocked=false;render()",ctx);
 const run=s=>vm.runInContext(s,ctx);
 const eq=(e,v)=>assert.equal(run(e),v,e);
 eq('ready()',false);eq('S.cfg.name','');eq('DESIGNATIONS.length',16);
