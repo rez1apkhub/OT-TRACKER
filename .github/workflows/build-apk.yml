@@ -11,12 +11,16 @@ jobs:
         with: {distribution: temurin, java-version: 17}
       - name: Verify OT calculation and backup migration
         run: node tests/logic.test.cjs
-      - name: Verify password protection and bonus notes
+      - name: Verify unlocked editing, backup and bonus notes
         run: node tests/password.test.cjs
+      - name: Verify mandatory PIN, device recovery and lifecycle
+        run: node tests/app-lock.test.cjs
       - name: Verify first-launch restore consent
         run: node tests/startup.test.cjs
       - name: Verify signing configuration and APK identity checks
         run: python3 tests/android_release_test.py
+      - name: Verify native device-security installation
+        run: python3 tests/device_security_test.py
       - name: Stamp this APK build for first-launch data consent
         run: |
           python3 - <<'PYCODE'
@@ -24,7 +28,7 @@ jobs:
           from pathlib import Path
           p = Path("www/app.js")
           s = p.read_text(encoding="utf-8")
-          token = "2.2.1." + str(int(os.environ["GITHUB_RUN_NUMBER"]))
+          token = "2.4.0." + str(int(os.environ["GITHUB_RUN_NUMBER"]))
           pattern = r"(?m)^[ \t]*const[ \t]+RELEASE[ \t]*=[ \t]*(['\"])[^'\"\r\n]+\1[ \t]*;[ \t]*$"
           updated, count = re.subn(pattern, lambda _: f"const RELEASE='{token}';", s)
           if count != 1:
@@ -36,6 +40,8 @@ jobs:
       - run: npx cap add android
       - run: npx capacitor-assets generate --android
       - run: npx cap sync android
+      - name: Install native device authentication
+        run: python3 scripts/install_device_security.py
       - name: Configure original project signing key and upgrade version
         run: python3 scripts/android_release.py configure
       - name: Report Gradle debug signing and build APK
