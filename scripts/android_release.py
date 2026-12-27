@@ -11,8 +11,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 APP_ID = "com.rezwan.ottracker"
-BASE_VERSION_CODE = 2201000
-VERSION_PREFIX = "2.2.1"
+BASE_VERSION_CODE = 2300000
+VERSION_PREFIX = "2.3.0"
 KEYSTORE_NAME = "debug.keystore"
 KEY_ALIAS = "androiddebugkey"
 KEY_PASSWORD = "android"

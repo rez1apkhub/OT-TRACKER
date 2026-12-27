@@ -55,3 +55,15 @@ body.home-mode{height:100dvh;min-height:0;display:flex;flex-direction:column;pad
 .startup-card h2{font-size:23px;margin:0}.startup-card p{margin:0;line-height:1.5}.startup-card .grid{margin:2px 0 5px}
 .startup-symbol{display:flex;align-items:center;justify-content:center;font-size:34px;font-weight:800;width:52px;height:52px;color:#a8ffed;background:linear-gradient(145deg,#27647c,#235258);border:1px solid #78e9db66;border-radius:16px;box-shadow:var(--sh)}
 .archive-choice{margin-top:8px;text-align:left}
+
+/* Full-screen app lock keeps the existing glassmorphism language, with no data visible. */
+body.app-lock-mode{min-height:100dvh;padding-bottom:env(safe-area-inset-bottom,0px)}
+.app-lock-mode .wrap{width:100%;max-width:440px;padding:clamp(24px,8vh,64px) 17px 20px}
+.app-lock-mode .nav,.app-lock-mode .mod,.app-lock-mode .tg{display:none!important}
+.lock-card{padding:23px 20px;box-shadow:0 18px 36px #03091988,inset 0 1px 0 #9ce9ff27;border-color:#79c0ef40}
+.lock-emblem{position:relative;width:76px;height:76px;margin:0 auto 18px;display:grid;place-items:center;border-radius:23px;background:linear-gradient(145deg,#4595c5a8,#36417ac9);border:1px solid #96e5ff80;box-shadow:0 12px 28px #040e284d,inset 0 1px 2px #dcf4ff70}
+.lock-emblem span{position:relative;width:34px;height:26px;border-radius:7px;background:linear-gradient(145deg,#b7f7ff,#55d1dc);box-shadow:0 3px 5px #072b4470;margin-top:14px}
+.lock-emblem span:before{content:"";position:absolute;left:8px;top:-17px;width:18px;height:20px;border:4px solid #ccf8ff;border-bottom:0;border-radius:14px 14px 0 0}
+.lock-emblem span:after{content:"";position:absolute;left:15px;top:8px;width:5px;height:10px;background:#16496b;border-radius:3px}
+.lock-heading{text-align:center;margin-bottom:21px}.lock-heading h2{font-size:26px;margin:0 0 7px;color:#f3f8ff}
+.lock-card form{margin:0}.lock-card .password-show{margin-top:11px}.unlock-btn{min-height:48px;font-size:15px}.lock-foot{text-align:center;font-size:11px;margin:16px 0 0}

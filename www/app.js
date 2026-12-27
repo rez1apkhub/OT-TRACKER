@@ -1,6 +1,7 @@
 'use strict';
 const K='ot_tracker_v2', SAFETY=K+'_before_restore', AUTH_KEY=K+'_password_v1';
-const RELEASE='2.2.1.dev';
+const APP_LOCK_KEY=K+'_app_lock_v1', LOCK_ATTEMPTS_KEY=K+'_app_lock_attempts_v1';
+const RELEASE='2.3.0.dev';
 const RELEASE_SEEN=K+'_accepted_release', ARCHIVES=K+'_previous_installations';
 const MN=['January','February','March','April','May','June','July','August','September','October','November','December'], DN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const DESIGNATIONS=['Trainee','Helper','Asst. Operator','Operator','Senior Operator','Coordinator','Sr. Coordinator','Sub-Assistant Engineer','Asst. Engineer','Sr. Asst. Engineer','Jr. Officer','Assistant Officer','Officer','Sr. Officer','Executive Officer','Sr. Executive Officer'];
@@ -76,7 +77,7 @@ try{
  }else if(seen!==RELEASE)markReleaseSeen();
 }catch(e){startupError='Existing data could not be read. Original data was not overwritten. Restore a valid backup.'}
 let locked=!!startupError;
-function commit(next=S){if(locked||pendingPrevious){toast('Restore a valid backup before making changes.');return false}try{localStorage.setItem(K,JSON.stringify(next));S=next;return true}catch(e){toast('Storage unavailable. Changes were not saved.');return false}}
+function commit(next=S){if(appLocked){return false}if(locked||pendingPrevious){toast('Restore a valid backup before making changes.');return false}try{localStorage.setItem(K,JSON.stringify(next));S=next;return true}catch(e){toast('Storage unavailable. Changes were not saved.');return false}}
 function update(fn){const n=clone(S);fn(n);return commit(n)}
 const now=new Date();let YR=now.getFullYear(),M=now.getMonth()+1,tab='home',ed=null,DT='g',NT='g',MODE='regular',CUR=[];
 const ready=()=>DESIGNATIONS.includes(S.cfg.designation);
@@ -107,9 +108,23 @@ let toastTimer;function toast(t){const e=$('tg');e.textContent=t;e.style.display
 // Password verifier is stored separately from backup data so restoring any old
 // or new backup never resets or imports a password.
 const AUTH_ITERATIONS=600000;
-let authRecord=null,authFault=false,authPending=null,authMode='',authBusy=false,authEpoch=0;
+let authRecord=null,authFault=false,authPending=null,authMode='',authBusy=false,authEpoch=0,authEnableLock=false;
 function validVerifier(x){return obj(x)&&x.v===1&&x.iterations===AUTH_ITERATIONS&&typeof x.salt==='string'&&/^[0-9a-f]{32}$/.test(x.salt)&&typeof x.hash==='string'&&/^[0-9a-f]{64}$/.test(x.hash)}
 try{const a=localStorage.getItem(AUTH_KEY);if(a!==null){const parsed=JSON.parse(a);if(!validVerifier(parsed))throw Error('Invalid verifier');authRecord=parsed}}catch(e){authFault=true}
+// App lock preference and retry counters are device-only, never part of backups.
+// Existing edit-only password users opt in explicitly; no surprise lockout on update.
+let appLockOn=false, appLocked=false, unlockBusy=false, lockEpoch=0;
+let lockTries=0, lockUntil=0;
+try{
+ const preference=localStorage.getItem(APP_LOCK_KEY);
+ appLockOn=preference!==null&&preference!=='0';
+}catch(e){authFault=true;appLockOn=true}
+try{
+ const retry=JSON.parse(localStorage.getItem(LOCK_ATTEMPTS_KEY)||'{}');
+ if(Number.isInteger(retry.tries)&&retry.tries>=0)lockTries=Math.min(retry.tries,4);
+ if(Number.isFinite(retry.until)&&retry.until>0)lockUntil=retry.until;
+}catch(e){/* Malformed retry metadata never destroys data or changes the lock preference. */}
+appLocked=appLockOn;
 const toHex=bytes=>Array.from(bytes,b=>b.toString(16).padStart(2,'0')).join('');
 const fromHex=h=>Uint8Array.from(h.match(/../g),x=>parseInt(x,16));
 async function passwordHash(password,salt){
@@ -141,28 +156,30 @@ function authBody(title,html){
 function authPasswordField(id,label,autocomplete){return '<label for="'+id+'">'+label+'</label><input id="'+id+'" type="password" autocomplete="'+autocomplete+'" maxlength="128" spellcheck="false">'}
 function toggleAuthVisibility(checked){document.querySelectorAll('#authFields input[data-password], #authFields input[type=password], #authFields input[type=text]').forEach(e=>{e.type=checked?'text':'password';e.dataset.password='true'})}
 function requirePassword(action,accept,cancel=()=>{}){
+ if(appLocked){cancel();return}
  if(authFault){toast('Password protection could not be read. No protected action was performed.');cancel();return}
  if(!authRecord){accept();return}
  if(authPending||authMode){cancel();return}
  authPending={accept,cancel};authMode='verify';
  authBody('Password required','<p class="mu sm">'+esc(action)+'</p>'+authPasswordField('authCurrent','Password','current-password'));
 }
-function openPasswordSettings(){
+function openPasswordSettings(enableLock=false){
+ if(appLocked)return;
  if(authFault){toast('Password verifier cannot be read. Back up data before seeking recovery.');return}
  if(authPending||authMode)return;
- authMode='set';
+ authMode='set';authEnableLock=!!enableLock;
  authBody(authRecord?'Change password':'Set password',(authRecord?authPasswordField('authCurrent','Current password','current-password'):'')+
  authPasswordField('authNew','New password (6–128 characters)','new-password')+
  authPasswordField('authConfirm','Confirm new password','new-password')+
  '<p class="mu sm">Keep your password safe. There is no automatic password recovery in this offline app.</p>');
 }
 function closeAuth(accepted=false){
- const task=authPending;authEpoch++;authMode='';authPending=null;authBusy=false;
+ const task=authPending;authEpoch++;authMode='';authPending=null;authBusy=false;authEnableLock=false;
  $('authFields').innerHTML='';$('authError').textContent='';$('authShow').checked=false;$('authMod').classList.remove('show');
  if(task){if(accepted)task.accept();else task.cancel()}
 }
 async function submitAuth(){
- if(!authMode||authBusy)return;
+ if(appLocked||!authMode||authBusy)return;
  const epoch=authEpoch,mode=authMode,existing=authRecord;
  const current=existing?($('authCurrent')?.value||''):'';
  const next=mode==='set'?$('authNew').value:'',confirmNew=mode==='set'?$('authConfirm').value:'';
@@ -176,10 +193,92 @@ async function submitAuth(){
    const verifier=await makeVerifier(next);
    if(epoch!==authEpoch)return;
    localStorage.setItem(AUTH_KEY,JSON.stringify(verifier));authRecord=verifier;
-   closeAuth();render();toast(existing?'Password changed.':'Password protection enabled.')
+   const enable=authEnableLock;closeAuth();if(enable){applyAppLock(true)}else{render();toast(existing?'Password changed.':'Password protection enabled.')}
   }else if(epoch===authEpoch)closeAuth(true)
  }catch(e){if(epoch===authEpoch)$('authError').textContent=e.message||'Password verification failed.'}
  finally{if(epoch===authEpoch){authBusy=false;$('authContinue').disabled=false;$('authCancel').disabled=false}}
+}
+// A locked session has no cancel action, no user data in the rendered DOM,
+// and no navigation; unlock uses the same existing salted password verifier.
+function lockRetrySeconds(){return Math.max(0,Math.ceil((lockUntil-Date.now())/1000))}
+function saveLockAttempts(){try{localStorage.setItem(LOCK_ATTEMPTS_KEY,JSON.stringify({tries:lockTries,until:lockUntil}))}catch(e){/* In-memory throttling remains active. */}}
+function resetLockAttempts(){lockTries=0;lockUntil=0;saveLockAttempts()}
+function renderAppLock(){
+ document.body.classList.remove('home-mode');document.body.classList.add('app-lock-mode');
+ $('ys').disabled=true;$('ys').style.display='none';$('ys').innerHTML='';
+ $('nav').style.display='none';$('nav').innerHTML='';$('hn').textContent='Private workspace';
+ const canUnlock=!!authRecord&&!authFault;
+ $('v').innerHTML='<section class="card blue lock-card"><div class="lock-emblem" aria-hidden="true"><span></span></div><div class="lock-heading"><h2>App locked</h2><p class="mu sm">Your overtime and salary records are protected.</p></div>'+
+ (canUnlock?'<form onsubmit="event.preventDefault();submitUnlock()" autocomplete="off"><label for="unlockPassword">Password</label><input id="unlockPassword" type="password" autocomplete="current-password" maxlength="128" spellcheck="false" required><label class="password-show"><input id="unlockShow" type="checkbox" onchange="toggleUnlockVisibility(this.checked)"> Show password</label><p id="unlockError" class="neg auth-error" aria-live="polite">'+(lockRetrySeconds()?'Try again in '+lockRetrySeconds()+' seconds.':'')+'</p><button id="unlockButton" class="btn unlock-btn" type="submit">Unlock OT Tracker</button></form>':'<p class="neg sm">Password verification is unavailable. Your existing data has not been erased. There is no automatic password recovery; use your external backup if recovery is necessary.</p>')+
+ '<p class="mu lock-foot">Protected with your OT Tracker password.</p></section>';
+ window.scrollTo(0,0)
+}
+function toggleUnlockVisibility(checked){const e=$('unlockPassword');if(e)e.type=checked?'text':'password'}
+function lockApp(){
+ if(!appLockOn)return;
+ // Invalidate in-flight verification even if already locked (e.g. app paused during hashing).
+ appLocked=true;lockEpoch++;unlockBusy=false;
+ // Cancel pending password-authorized actions, and discard sensitive open sheets.
+ if(authMode||authPending)closeAuth(false);
+ cl();$('sh').innerHTML='';ed=null;
+ clearTimeout(toastTimer);$('tg').textContent='';$('tg').style.display='none';
+ renderAppLock()
+}
+async function submitUnlock(){
+ if(!appLocked||unlockBusy||authFault||!authRecord)return;
+ const input=$('unlockPassword'),error=$('unlockError'),button=$('unlockButton');
+ if(!input||!error||!button)return;
+ const wait=lockRetrySeconds();
+ if(wait){input.value='';error.textContent='Too many attempts. Try again in '+wait+' seconds.';return}
+ const value=input.value;input.value='';
+ if(!value){error.textContent='Enter your password.';return}
+ const epoch=lockEpoch;unlockBusy=true;button.disabled=true;error.textContent='Verifying…';
+ try{
+  const ok=await matchesPassword(value);
+  if(epoch!==lockEpoch||!appLocked)return;
+  if(!ok){
+   lockTries++;
+   if(lockTries>=5){lockTries=0;lockUntil=Date.now()+30000;error.textContent='Too many attempts. Try again in 30 seconds.'}
+   else error.textContent='Incorrect password.';
+   saveLockAttempts();return
+  }
+  // A background transition must never unlock the app while it is hidden.
+  if(document.visibilityState==='hidden'){lockApp();return}
+  resetLockAttempts();appLocked=false;lockEpoch++;unlockBusy=false;
+  render();toast('App unlocked.')
+ }catch(e){if(epoch===lockEpoch)error.textContent='Password verification unavailable. Try again.'}
+ finally{if(epoch===lockEpoch){unlockBusy=false;button.disabled=false}}
+}
+function applyAppLock(enabled){
+ if(appLocked||authFault||!authRecord)return;
+ try{localStorage.setItem(APP_LOCK_KEY,enabled?'1':'0')}catch(e){render();toast('App lock setting could not be saved.');return}
+ appLockOn=enabled;resetLockAttempts();
+ if(enabled)lockApp();else{render();toast('App lock disabled. Password protection for edits and backups remains enabled.')}
+}
+function setAppLock(enabled){
+ if(appLocked||authFault||enabled===appLockOn)return;
+ if(enabled&&!authRecord){openPasswordSettings(true);return}
+ requirePassword(enabled?'Enable app lock':'Disable app lock',()=>applyAppLock(enabled))
+}
+function appLockSettings(){
+ const state=appLockOn?'Enabled':'Off';
+ return '<section class="card violet"><div class="row"><b>App lock</b><span class="sm '+(appLockOn?'pos':'mu')+'">'+state+'</span></div><p class="mu sm">Require your password when opening the app or returning from the background.</p><div class="grid">'+
+ '<button class="btn '+(appLockOn?'g':'')+'" onclick="setAppLock('+(!appLockOn)+')" '+(authFault?'disabled':'')+'>'+(appLockOn?'Disable app lock':'Enable app lock')+'</button>'+
+ (appLockOn?'<button class="btn g" onclick="lockApp()">Lock now</button>':'')+'</div><p class="mu sm">Uses the same password as edit and backup protection. Lock settings stay on this device.</p></section>'
+}
+function installAppLockLifecycle(){
+ document.addEventListener?.('visibilitychange',()=>{if(document.visibilityState==='hidden')lockApp()});
+ window.addEventListener?.('pagehide',()=>lockApp());
+ // Capacitor App supplies native Android background and resume notifications,
+ // in addition to the WebView visibility event.
+ try{
+  const app=window.Capacitor?.Plugins?.App;
+  if(app?.addListener){
+   for(const [event,handler] of [['appStateChange',state=>{if(!state.isActive)lockApp()}],['pause',()=>lockApp()],['resume',()=>lockApp()]]){
+    Promise.resolve(app.addListener(event,handler)).catch(()=>{})
+   }
+  }
+ }catch(e){/* WebView visibility listener remains available. */}
 }
 function protectSetting(action,change,after,undo){
  requirePassword(action,()=>{if(update(change)){if(after)after()}else if(undo)undo()},undo)
@@ -189,6 +288,8 @@ function go(t){if(!ready()||locked)t='set';tab=t;render()}
 const years=()=>[...new Set([...Array(16)].map((_,i)=>2025+i).concat([YR,now.getFullYear()],Object.keys(S.gy).map(Number),Object.keys(S.rec).map(d=>+d.slice(0,4)),Object.keys(S.mon).map(d=>+d.slice(0,4))))].sort((a,b)=>a-b);
 function hn(){$('hn').textContent=[S.cfg.name,S.cfg.designation].filter(Boolean).join(' · ')||'Your overtime & salary'}
 function render(){
+ if(appLocked){renderAppLock();return}
+ document.body.classList.remove('app-lock-mode');$('ys').style.display='';
  if(pendingPrevious){renderStartupConsent();return}
  $('ys').disabled=false;$('nav').style.display='';
  if(!ready()||locked)tab='set';
@@ -304,32 +405,32 @@ function saveInterval(k,e){if(!numeric(e.value,0,1440)){toast('Enter 0–1440 mi
 function set(){
  const c=S.cfg,setup=!ready(),desc=setup?'Select your designation to enable your tracker.':'Designation automatically sets the applicable salary rules.';
  return (startupError?'<section class="card gold"><b>Data recovery required</b><p>'+esc(startupError)+'</p></section>':'')+
- '<section class="card blue"><div class="row"><b>'+(setup?'Welcome · Profile setup':'Personal profile')+'</b><span class="mu sm">V2.2.1</span></div><p class="mu sm">'+desc+'</p><label for="sn">Full name</label><input id="sn" placeholder="Enter your name" maxlength="80" value="'+esc(c.name)+'" onchange="saveName(this)"><label for="designation">Designation</label><select id="designation" onchange="chooseDesignation(this)"><option value="" '+(!ready()?'selected':'')+' disabled>Select your designation</option>'+DESIGNATIONS.map(d=>'<option '+(d===c.designation?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select><label for="gross">Gross salary · '+YR+' (৳)</label><input id="gross" type="number" step="0.01" inputmode="decimal" min="0" value="'+(gr()||'')+'" placeholder="Enter gross salary" onchange="saveGross(this)"><p class="mu sm">Gross salary applies from '+YR+' onward until a later year is configured.</p><button class="btn" onclick="go(\'home\')" '+(!ready()||locked?'disabled':'')+'> '+(setup?'Continue':'Open dashboard')+'</button></section>'+
+ '<section class="card blue"><div class="row"><b>'+(setup?'Welcome · Profile setup':'Personal profile')+'</b><span class="mu sm">V2.3.0</span></div><p class="mu sm">'+desc+'</p><label for="sn">Full name</label><input id="sn" placeholder="Enter your name" maxlength="80" value="'+esc(c.name)+'" onchange="saveName(this)"><label for="designation">Designation</label><select id="designation" onchange="chooseDesignation(this)"><option value="" '+(!ready()?'selected':'')+' disabled>Select your designation</option>'+DESIGNATIONS.map(d=>'<option '+(d===c.designation?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select><label for="gross">Gross salary · '+YR+' (৳)</label><input id="gross" type="number" step="0.01" inputmode="decimal" min="0" value="'+(gr()||'')+'" placeholder="Enter gross salary" onchange="saveGross(this)"><p class="mu sm">Gross salary applies from '+YR+' onward until a later year is configured.</p><button class="btn" onclick="go(\'home\')" '+(!ready()||locked?'disabled':'')+'> '+(setup?'Continue':'Open dashboard')+'</button></section>'+
  '<section class="card teal"><b>Salary calculation parameters</b><div class="grid">'+numberField('bp','Basic % of gross',0,100)+numberField('dv','OT divisor (hours)',0.01)+'</div><div class="grid">'+numberField('conv','Conveyance deduction (৳)')+numberField('pf','PF % of basic',0,100)+'</div>'+numberField('prev','Dec 2025 OT paid in Jan 2026 (৳)')+
  '<div class="fl"><span>Calculated basic salary</span><b id="basicLabel">'+cash(basic())+'</b></div><div class="fl"><span>OT rate / hour (rounded to 2 decimals)</span><b id="rateLabel" class="pos">'+cash(rate())+'</b></div><button class="btn g" style="margin-top:8px" onclick="resetDefaults()" '+(!ready()?'disabled':'')+'>Reset designation defaults</button><p class="mu sm">Changes apply to all reports, including existing records. Gross salary is stored by year.</p></section>'+
  '<section class="card violet"><b>Over Night (ON) rules</b><div class="grid"><div><label for="onStart">Start · first day</label><input id="onStart" type="time" value="'+c.onStart+'" onchange="saveTime(\'onStart\',this)"></div><div><label for="onEnd">End · next day</label><input id="onEnd" type="time" value="'+c.onEnd+'" onchange="saveTime(\'onEnd\',this)"></div></div>'+
  '<div class="grid">'+numberField('duty','Current general-day duty (h)',0,24)+numberField('nextDuty','Next general-day duty (h)',0,24)+'</div>'+
  '<div class="grid">'+INTERVALS.map(([k,l])=>'<div><label for="i_'+k+'">'+l+' (min)</label><input type="number" id="i_'+k+'" inputmode="numeric" min="0" max="1440" step="1" value="'+c.intervals[k]+'" onchange="saveInterval(\''+k+'\',this)"></div>').join('')+'</div>'+line('Total ON duration','<span id="onDurationLabel">'+fmt(onCalc('s','s').duration/60)+' hours</span>')+line('Total interval','<span id="onIntervalLabel">'+fmt(onBreak()/60)+' hours</span>')+numberField('nightBill','Additional night bill per ON duty (৳)')+'<label for="nightPay">Night bill paid in salary</label><select id="nightPay" onchange="saveNightPay(this)"><option value="next" '+(c.nightPay==='next'?'selected':'')+'>Following month</option><option value="current" '+(c.nightPay==='current'?'selected':'')+'>Same month</option></select><p class="mu sm">Friday and Saturday default to Holiday; change either date when entering ON duty. Existing ON records follow these settings.</p></section>'+
- '<section class="card blue"><div class="row"><b>Password protection</b><span class="sm '+(authRecord?'pos':'mu')+'">'+(authFault?'Unavailable':authRecord?'Enabled':'Not set')+'</span></div><p class="mu sm">Protect edits, deletes, settings, backup and restore. Viewing and adding new entries remain accessible.</p><button class="btn g" onclick="openPasswordSettings()" '+(authFault?'disabled':'')+'>'+(authRecord?'Change password':'Set password')+'</button><p class="mu sm">Password stays on this device and is not included in backups.</p></section>'+
+ '<section class="card blue"><div class="row"><b>Password protection</b><span class="sm '+(authRecord?'pos':'mu')+'">'+(authFault?'Unavailable':authRecord?'Enabled':'Not set')+'</span></div><p class="mu sm">Protect edits, deletes, settings, backup and restore. Once unlocked, viewing and adding new entries do not need extra password confirmation.</p><button class="btn g" onclick="openPasswordSettings()" '+(authFault?'disabled':'')+'>'+(authRecord?'Change password':'Set password')+'</button><p class="mu sm">Password stays on this device and is not included in backups.</p></section>'+appLockSettings()+
  '<section class="card"><b>Backup & restore</b><p class="mu sm">Works with the previous version’s JSON text and new backup files. Restore replaces existing records.</p><label for="bk">Backup JSON</label><textarea id="bk" rows="4" placeholder="Paste your previous backup here"></textarea><div class="grid" style="margin-top:8px"><button class="btn g" onclick="bk()">Show / Copy</button><button class="btn" onclick="rs()">Preview restore</button><button class="btn g" onclick="downloadBackup()">Export JSON</button><button class="btn g" onclick="$(\'importFile\').click()">Import file</button></div><input id="importFile" type="file" accept=".json,.txt,application/json,text/plain" hidden onchange="importFile(this)"><div class="grid" style="margin-top:8px"><button class="btn g" onclick="restoreSafety()">Restore safety backup</button><button class="btn d" onclick="eraseAll()">Erase all data</button></div>'+(hasArchives()?'<button class="btn g archive-choice" onclick="recoverPrevious()">Recover previous installation</button>':'')+'</section>'
 }
 function backupText(){if(locked)return localStorage.getItem(K)||JSON.stringify(S);return JSON.stringify(S)}
 function bk(){requirePassword('Show or copy backup',copyBackup)}
-async function copyBackup(){const t=$('bk');t.value=backupText();t.focus();t.select();try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(t.value);toast('Backup copied');return}}catch(e){}try{if(document.execCommand('copy'))toast('Backup copied');else toast('Select and copy the backup text.')}catch(e){toast('Select and copy the backup text.')}}
+async function copyBackup(){const t=$('bk');t.value=backupText();t.focus();t.select();try{if(navigator.clipboard?.writeText){await navigator.clipboard.writeText(t.value);toast('Backup copied');return}}catch(e){}if(appLocked)return;try{if(document.execCommand('copy'))toast('Backup copied');else toast('Select and copy the backup text.')}catch(e){toast('Select and copy the backup text.')}}
 function downloadBackup(){requirePassword('Export backup file',exportBackup)}
 async function exportBackup(){
  const data=backupText(),name='OT-Tracker-Backup-'+todayS()+'.json';
- try{const cap=window.Capacitor;if(cap?.isNativePlatform?.()&&cap.Plugins?.Filesystem&&cap.Plugins?.Share){const f=await cap.Plugins.Filesystem.writeFile({path:name,data,directory:'CACHE',encoding:'utf8'});await cap.Plugins.Share.share({title:'OT Tracker Backup',files:[f.uri],dialogTitle:'Save or share backup'});return}}catch(e){toast('File sharing unavailable. Use Show / Copy.');return}
- const url=URL.createObjectURL(new Blob([data],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)
+ try{const cap=window.Capacitor;if(cap?.isNativePlatform?.()&&cap.Plugins?.Filesystem&&cap.Plugins?.Share){const f=await cap.Plugins.Filesystem.writeFile({path:name,data,directory:'CACHE',encoding:'utf8'});if(appLocked)return;await cap.Plugins.Share.share({title:'OT Tracker Backup',files:[f.uri],dialogTitle:'Save or share backup'});return}}catch(e){toast('File sharing unavailable. Use Show / Copy.');return}
+ if(appLocked)return;const url=URL.createObjectURL(new Blob([data],{type:'application/json'}));const a=document.createElement('a');a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000)
 }
-async function importFile(input){const file=input.files?.[0];if(!file)return;if(file.size>20*1024*1024){toast('Backup is too large.');input.value='';return}try{$('bk').value=await file.text();rs()}catch(e){toast('Could not read file.')}input.value=''}
+async function importFile(input){const file=input.files?.[0];if(!file)return;if(file.size>20*1024*1024){toast('Backup is too large.');input.value='';return}try{const text=await file.text();if(appLocked)return;const field=$('bk');if(!field)return;field.value=text;rs()}catch(e){toast('Could not read file.')}input.value=''}
 function rs(){const raw=$('bk').value;requirePassword('Restore backup',()=>{try{const d=migrate(JSON.parse(raw));previewRestore(d)}catch(e){toast('Invalid backup: '+e.message)}})}
 let pendingRestore=null;
-function previewRestore(d){pendingRestore=d;
+function previewRestore(d){if(appLocked)return;pendingRestore=d;
  $('sh').innerHTML='<div class="row"><b>Restore preview</b><button class="close" onclick="cl()" aria-label="Close">✕</button></div><p class="mu">This will replace your current data. A safety copy of the current data will be saved first.</p>'+line('Name',esc(d.cfg.name||'Not set'))+line('Designation',esc(d.cfg.designation||'Select after restore'))+line('Daily OT records',Object.keys(d.rec).length)+line('Over Night records',Object.values(d.rec).filter(isON).length)+line('Monthly salary entries',Object.keys(d.mon).length)+line('Salary years',Object.keys(d.gy).length)+'<button class="btn" style="margin-top:12px" onclick="applyRestore()">Confirm restore</button><button class="btn g" style="margin-top:8px" onclick="cl()">Cancel</button>';
  $('mod').classList.add('show')
 }
-function applyRestore(){if(!pendingRestore)return;
+function applyRestore(){if(appLocked||!pendingRestore)return;
  try{const old=localStorage.getItem(K)||JSON.stringify(S);localStorage.setItem(SAFETY,old);localStorage.setItem(K,JSON.stringify(pendingRestore));S=pendingRestore;locked=false;startupError='';pendingRestore=null;markReleaseSeen();cl();go('set');toast('Backup restored successfully.')}catch(e){toast('Restore failed; original data retained.')}
 }
 function restoreSafety(){requirePassword('Restore safety backup',()=>{try{const d=localStorage.getItem(SAFETY);if(!d)return toast('No safety backup found.');previewRestore(migrate(JSON.parse(d)))}catch(e){toast('Safety backup cannot be restored.')}})}
@@ -340,6 +441,7 @@ const gT=id=>$(id+'h').value+':'+$(id+'m').value;
 const sT=(id,v)=>{$(id+'h').value=v.slice(0,2);$(id+'m').value=v.slice(3)};
 function dayButtons(t,fn,d){return '<div class="ch"><button class="'+(t==='g'?'on':'')+'" onclick="'+fn+'(\'g\')">General day</button><button class="'+(t!=='g'?'on':'')+'" onclick="'+fn+'(\''+(wd(d)===5?'f':'s')+'\')">Holiday</button></div>'+(t!=='g'?'<div class="ch"><button class="'+(t==='f'?'on':'')+'" onclick="'+fn+'(\'f\')">Friday</button><button class="'+(t==='s'?'on':'')+'" onclick="'+fn+'(\'s\')">Saturday / Govt. Holiday</button></div>':'')}
 function openE(d){
+ if(appLocked)return;
  if(!ready()){go('set');return}const pre=typeof d==='string'?d:null,today=todayS(),dd=pre||(today.startsWith(mk(M))?today:mk(M)+'-01');ed=S.rec[dd]&&pre?dd:null;
  const r=ed?S.rec[ed]:null;MODE=isON(r)?'on':'regular';DT=r?nt(r[3],dd):defT(dd);NT=r&&isON(r)?nt(r[5],nextDate(dd)):defT(nextDate(dd));
  $('sh').innerHTML='<div class="row"><b style="font-size:18px">'+(ed?'Edit':'Add')+' overtime</b><button class="close" onclick="cl()" aria-label="Close">✕</button></div><label for="fd">Duty start date</label><input type="date" id="fd" value="'+dd+'" oninput="changeDate()"><label>Duty type</label><div class="ch" id="modeButtons"></div><label>Current day type</label><div id="dtb"></div><div id="regularForm"><div class="ch" id="pc"></div><div class="grid"><div><label>Start (24 h)</label>'+tsel('fs',r?r[0]:'16:00')+'</div><div><label>End (24 h)</label>'+tsel('fe',r?r[1]:'20:00')+'</div></div><label for="fi">Break / interval (hours)</label><input type="number" min="0" max="24" step="0.25" inputmode="decimal" id="fi" value="'+(r?r[2]:.5)+'" oninput="pv()"><div class="ch" id="bc">'+[0,.25,.5,1,1.5,2,2.5].map(x=>'<button onclick="$(\'fi\').value='+x+';pv()">'+x+'</button>').join('')+'</div></div><div id="onForm" hidden><label>Next day · <span id="nextDateLabel"></span></label><div id="ntb"></div><div class="card blue" style="margin:8px 0 0" id="onDetails"></div></div><div class="pv"><div class="sm">Earned overtime</div><b id="po"></b><div id="nightPreview"></div></div><button class="btn" onclick="sd()">Save record</button>'+(ed?'<button class="btn d" style="margin-top:8px" onclick="dl()">Delete record</button>':'');
@@ -367,6 +469,7 @@ function pv(){
  $('po').textContent=fmt(h)+' h · '+cash(money(h*rate(y)))
 }
 function sd(){
+ if(appLocked)return;
  const d=$('fd').value;if(!validDate(d))return toast('Select a valid date.');
  if(!ready())return toast('Select a designation first.');
  let r;
@@ -378,5 +481,6 @@ function sd(){
 }
 function dl(){const d=ed;if(d&&confirm('Delete this record?'))requirePassword('Delete existing OT record',()=>{if(update(s=>delete s.rec[d])){cl();render();toast('Record deleted.')}})}
 function cl(){$('mod').classList.remove('show');pendingRestore=null}
+installAppLockLifecycle();
 go(ready()?'home':'set');
-if(startupError)toast(startupError);
+if(startupError&&!appLocked)toast(startupError);
