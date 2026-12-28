@@ -1,7 +1,7 @@
 'use strict';
 const K='ot_tracker_v2', SAFETY=K+'_before_restore', AUTH_KEY=K+'_password_v1';
 const APP_LOCK_KEY=K+'_app_lock_v1', LOCK_ATTEMPTS_KEY=K+'_app_lock_attempts_v1';
-const RELEASE='2.4.1.dev';
+const RELEASE='2.4.2.dev';
 const RELEASE_SEEN=K+'_accepted_release', ARCHIVES=K+'_previous_installations';
 const MN=['January','February','March','April','May','June','July','August','September','October','November','December'], DN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const DESIGNATIONS=['Trainee','Helper','Asst. Operator','Operator','Senior Operator','Coordinator','Sr. Coordinator','Sub-Assistant Engineer','Asst. Engineer','Sr. Asst. Engineer','Jr. Officer','Assistant Officer','Officer','Sr. Officer','Executive Officer','Sr. Executive Officer'];
@@ -114,6 +114,7 @@ const validPin=p=>typeof p==='string'&&/^[0-9]{6,8}$/.test(p);
 function validVerifier(x){return obj(x)&&[1,2].includes(x.v)&&x.iterations===AUTH_ITERATIONS&&typeof x.salt==='string'&&/^[0-9a-f]{32}$/.test(x.salt)&&typeof x.hash==='string'&&/^[0-9a-f]{64}$/.test(x.hash)&&(x.v===1||typeof x.hint==='string'&&x.hint.length<=120)}
 let pinRecord=null,legacyVerifier=null,pinFault=false,appLocked=true;
 let unlockBusy=false,lockEpoch=0,lockTries=0,lockUntil=0;
+let autoPinTimer=null,deviceBridge=null;
 let pinGrant=null,devicePending=null,changeRequested=false,showHint=false,nativeActive=true;
 let lockMessage='',pendingImportText=null;
 try{
@@ -147,7 +148,7 @@ async function matchesPassword(password,expected=pinRecord||legacyVerifier){
 async function makeVerifier(pin,hint=''){
  if(!validPin(pin))throw Error('Use 6–8 digits (0–9).');
  const salt=toHex(crypto.getRandomValues(new Uint8Array(16)));
- return {v:2,iterations:AUTH_ITERATIONS,salt,hash:await passwordHash(pin,salt),hint}
+ return {v:2,iterations:AUTH_ITERATIONS,salt,hash:await passwordHash(pin,salt),hint,digits:pin.length}
 }
 // Ordinary editing, backup and restore are available in an already-unlocked session.
 function withUnlocked(accept,cancel=()=>{}){if(appLocked){cancel();return}accept()}
@@ -163,15 +164,44 @@ function pinKeypad(){
  return '<div class="pin-keypad" role="group" aria-label="Numeric PIN keypad">'+
  ['1','2','3','4','5','6','7','8','9','clear','0','back'].map(key=>'<button type="button" class="pin-key'+(key==='back'||key==='clear'?' pin-key-action':'')+'" aria-label="'+(key==='back'?'Delete last digit':key==='clear'?'Clear PIN':key)+'" onclick="pinKey(\''+key+'\')">'+(key==='back'?'⌫':key==='clear'?'Clear':key)+'</button>').join('')+'</div>'
 }
+// Old v2 PIN records did not contain the length. Learn it only after
+// a successful hash comparison; never change the PIN, salt, or hash.
+function configuredPinLength(record=pinRecord){return [6,7,8].includes(record?.digits)?record.digits:0}
+function clearAutoPin(){if(autoPinTimer!==null){clearTimeout(autoPinTimer);autoPinTimer=null}}
+function hapticPin(){
+ try{
+  const bridge=devicePlugin();
+  if(bridge?.tapFeedback){Promise.resolve(bridge.tapFeedback()).catch(()=>{});return}
+  if(!window.Capacitor?.isNativePlatform?.())globalThis.navigator?.vibrate?.(12)
+ }catch(e){}
+}
+function queueAutoPin(input){
+ clearAutoPin();
+ const value=input.value,len=configuredPinLength();
+ if(!validPin(value)||len&&value.length!==len)return;
+ // Established PINs verify on their last digit; unknown legacy lengths get
+ // a short idle window at 6/7 digits so longer PINs can be typed normally.
+ if(len||value.length===8)return submitUnlock();
+ const epoch=lockEpoch;
+ autoPinTimer=setTimeout(()=>{
+  autoPinTimer=null;
+  if(epoch===lockEpoch&&appLocked&&$('unlockPassword')?.value===value)return submitUnlock()
+ },1000)
+}
 function pinKey(key){
- if(!appLocked||!pinRecord||pinGrant||devicePending||unlockBusy)return;
- const input=$('unlockPassword');if(!input)return;
+ if(!appLocked||!pinRecord||pinGrant||devicePending||unlockBusy||!foreground())return;
+ const input=$('unlockPassword'),error=$('unlockError');if(!input)return;
+ const wait=lockRetrySeconds();
+ if(wait){input.value='';clearAutoPin();if(error)error.textContent='Too many attempts. Try again in '+wait+' seconds.';return}
+ const digit=/^[0-9]$/.test(key);
  if(key==='clear')input.value='';
  else if(key==='back')input.value=input.value.slice(0,-1);
- else if(/^[0-9]$/.test(key)&&input.value.length<8)input.value+=key;
+ else if(digit&&input.value.length<(configuredPinLength()||8))input.value+=key;
  else return;
- const error=$('unlockError');
- if(error&&!lockRetrySeconds())error.textContent='';
+ clearAutoPin();
+ hapticPin();
+ if(error)error.textContent='';
+ if(digit)return queueAutoPin(input)
 }
 function pinKeyboard(e){
  if(!appLocked||!pinRecord||pinGrant||devicePending||unlockBusy||e.ctrlKey||e.altKey||e.metaKey)return;
@@ -182,6 +212,7 @@ function pinKeyboard(e){
 }
 function recoveryInstructions(){return '<div class="recovery-guide"><b>PIN Recovery · বাংলা নির্দেশনা</b><p lang="bn">PIN ভুলে গেলে Show Hint দেখে মনে করার চেষ্টা করুন। মনে না পড়লে Forgot PIN → Verify Device Security চাপুন। ফোনের নিজস্ব Screen Lock (PIN, Pattern, Password বা সমর্থিত Fingerprint) দিয়ে পরিচয় যাচাই করুন। সফল হলে নতুন ৬–৮ সংখ্যার PIN ও Hint সেট করুন। ফোনে Screen Lock চালু থাকতে হবে। কোনো SMS, Internet বা Recovery Code প্রয়োজন নেই। OT ও বেতনের তথ্য অপরিবর্তিত থাকবে। অন্য কেউ ফোনের Screen Lock জানলে বা অনুমোদিত Fingerprint ব্যবহার করতে পারলে তিনিও App PIN reset করতে পারবেন।</p><b>English instructions</b><p>If you forget the App PIN, tap Show Hint. If you cannot recall it, select Forgot PIN → Verify Device Security. Confirm your phone screen lock using your device PIN, pattern, password, or supported fingerprint. After successful verification, set a new 6–8 digit App PIN and hint. A secure phone screen lock must be enabled. No SMS, internet or recovery code is required. Your OT and salary records remain unchanged. Anyone able to authenticate using your device screen lock can also reset your App PIN.</p></div>'}
 function renderAppLock(){
+ clearAutoPin();hideGrossHeader();
  document.body.classList.remove('home-mode');document.body.classList.add('app-lock-mode');
  $('ys').disabled=true;$('ys').style.display='none';$('ys').innerHTML='';
  $('nav').style.display='none';$('nav').innerHTML='';$('hn').textContent='Private workspace';
@@ -200,11 +231,11 @@ function renderAppLock(){
  }else if(pinRecord||legacyVerifier){
   const legacy=!pinRecord,change=changeRequested&&!legacy;
   title=legacy?'Upgrade your app lock':change?'Confirm your current PIN':'App locked';
-  detail=legacy?'Use your previous password once, or verify your device to create a new PIN.':'Your overtime and salary records are protected.';
-  content='<form onsubmit="event.preventDefault();submitUnlock()" autocomplete="off" class="'+(legacy?'legacy-pin-form':'keypad-form')+'">'+pinField('unlockPassword',legacy?'Previous password':'App PIN · 6–8 digits','current-password',legacy)+
+  detail=legacy?'Use your previous password once, or verify your device to create a new PIN.':'Enter your PIN to unlock automatically.';
+  content='<form onsubmit="event.preventDefault();submitUnlock()" autocomplete="off" class="'+(legacy?'legacy-pin-form':'keypad-form')+'">'+pinField('unlockPassword',legacy?'Previous password':'App PIN · '+(configuredPinLength()||'6–8')+' digits','current-password',legacy)+
    '<label class="password-show"><input type="checkbox" onchange="togglePinVisibility(this.checked)"> Show '+(legacy?'password':'PIN')+'</label><p id="unlockError" class="neg auth-error" aria-live="polite">'+esc(lockMessage||(lockRetrySeconds()?'Try again in '+lockRetrySeconds()+' seconds.':''))+'</p>'+
    (legacy?'':pinKeypad())+
-   '<button id="unlockButton" class="btn unlock-btn" type="submit">'+(change?'Confirm PIN':legacy?'Verify previous password':'Unlock OT Tracker')+'</button></form>'+
+   (legacy?'<button id="unlockButton" class="btn unlock-btn" type="submit">Verify previous password</button>':'')+'</form>'+
    '<div class="lock-recovery-actions">'+(pinRecord?'<button class="btn g lock-secondary" onclick="toggleHint()">'+(showHint?'Hide Hint':'Show Hint')+'</button>':'')+
    '<button class="btn g lock-secondary" onclick="beginDeviceVerification()" aria-label="Forgot PIN, verify device security">Forgot PIN</button></div>'+
    (showHint&&pinRecord?'<div class="pin-hint">'+esc(pinRecord.hint||'No hint was set.')+'</div>':'')+
@@ -227,40 +258,50 @@ function lockApp(preserveDevice=false){
  renderAppLock()
 }
 function finishUnlock(){
- if(!foreground())return lockApp();
+ clearAutoPin();if(!foreground())return lockApp();
  resetLockAttempts();appLocked=false;pinGrant=null;devicePending=null;changeRequested=false;showHint=false;
  lockEpoch++;unlockBusy=false;lockMessage='';render();
  if(pendingImportText&&!pendingPrevious){const raw=pendingImportText;pendingImportText=null;try{previewRestore(migrate(JSON.parse(raw)))}catch(e){toast('Invalid backup: '+e.message)}}
 }
 async function submitUnlock(){
  if(!appLocked||unlockBusy||devicePending||pinGrant||(!pinRecord&&!legacyVerifier)||!foreground())return;
- const input=$('unlockPassword'),error=$('unlockError'),button=$('unlockButton');if(!input||!error||!button)return;
+ clearAutoPin();
+ const input=$('unlockPassword'),error=$('unlockError'),button=$('unlockButton');if(!input||!error)return;
  const wait=lockRetrySeconds();if(wait){input.value='';error.textContent='Too many attempts. Try again in '+wait+' seconds.';return}
- const value=input.value;
- if(pinRecord&&!validPin(value)){error.textContent='Enter 6–8 digits.';return}
- input.value='';
- if(!value)return;const epoch=lockEpoch,record=pinRecord||legacyVerifier;unlockBusy=true;button.disabled=true;error.textContent='Verifying…';
+ const value=input.value,len=configuredPinLength();
+ if(pinRecord&&(!validPin(value)||len&&value.length!==len)){error.textContent='Enter '+(len||'6–8')+' digits.';return}
+ if(!value)return;const epoch=lockEpoch,record=pinRecord||legacyVerifier;unlockBusy=true;if(button)button.disabled=true;error.textContent='Verifying…';
  try{
-  const ok=(!pinRecord||validPin(value))&&await matchesPassword(value,record);
+  const ok=await matchesPassword(value,record);
   if(epoch!==lockEpoch||!appLocked||!foreground())return;
   if(!ok){
    lockTries++;
-   if(lockTries>=5){lockTries=0;lockUntil=Date.now()+30000;error.textContent='Too many attempts. Try again in 30 seconds.'}
-   else error.textContent=pinRecord?'Incorrect PIN.':'Incorrect previous password.';
+   if(lockTries>=5){lockTries=0;lockUntil=Date.now()+30000;input.value='';error.textContent='Too many attempts. Try again in 30 seconds.'}
+   else if(pinRecord&&!len&&value.length<8){
+    // On the first unlock after upgrading, allow a longer PIN to be
+    // completed. Every failed hash comparison still counts toward cooldown.
+    error.textContent='PIN not matched. Add remaining digits or tap Clear to retry.'
+   }else{input.value='';error.textContent=pinRecord?'Incorrect PIN.':'Incorrect previous password.'}
    saveLockAttempts();return
   }
+  input.value='';
   resetLockAttempts();
   if(!pinRecord){unlockBusy=false;await beginDeviceVerification();return}
+  if(!configuredPinLength()){
+   const updated={...pinRecord,digits:value.length};
+   try{localStorage.setItem(PIN_KEY,JSON.stringify(updated));pinRecord=updated}catch(e){}
+  }
   if(changeRequested){pinGrant={kind:'change',until:Date.now()+180000};unlockBusy=false;lockMessage='';renderAppLock();return}
   finishUnlock()
- }catch(e){if(epoch===lockEpoch)error.textContent='PIN verification unavailable. Try again.'}
- finally{if(epoch===lockEpoch){unlockBusy=false;button.disabled=false}}
+ }catch(e){if(epoch===lockEpoch){input.value='';error.textContent='PIN verification unavailable. Try again.'}}
+ finally{if(epoch===lockEpoch){unlockBusy=false;if(button)button.disabled=false}}
 }
 function devicePlugin(){
  const cap=window.Capacitor;
  if(!cap?.isNativePlatform?.()||cap.getPlatform?.()!=='android')return null;
- if(typeof cap.registerPlugin==='function')return cap.registerPlugin('DeviceSecurity');
- return cap.Plugins?.DeviceSecurity||null
+ if(deviceBridge)return deviceBridge;
+ if(typeof cap.registerPlugin==='function')return deviceBridge=cap.registerPlugin('DeviceSecurity');
+ return deviceBridge=cap.Plugins?.DeviceSecurity||null
 }
 function completeDeviceVerification(){
  const request=devicePending;
@@ -355,7 +396,15 @@ function protectSetting(action,change,after,undo){
 function sy(v){YR=+v;M=YR===new Date().getFullYear()?new Date().getMonth()+1:1;render()}
 function go(t){if(!ready()||locked)t='set';tab=t;render()}
 const years=()=>[...new Set([...Array(16)].map((_,i)=>2025+i).concat([YR,now.getFullYear()],Object.keys(S.gy).map(Number),Object.keys(S.rec).map(d=>+d.slice(0,4)),Object.keys(S.mon).map(d=>+d.slice(0,4))))].sort((a,b)=>a-b);
-function hn(){$('hn').textContent=[S.cfg.name,S.cfg.designation].filter(Boolean).join(' · ')||'Your overtime & salary'}
+function hideGrossHeader(){const e=$('hs');if(e){e.textContent='';e.style.display='none'}}
+function hn(){
+ if(appLocked||pendingPrevious){hideGrossHeader();return}
+ $('hn').textContent=[S.cfg.name,S.cfg.designation].filter(Boolean).join(' · ')||'Your overtime & salary';
+ const e=$('hs'),year=new Date().getFullYear();
+ if(!e)return;
+ if(!ready()&&!gr(year)){hideGrossHeader();return}
+ e.textContent='Gross Salary ('+year+'): '+cash(gr(year));e.style.display=''
+}
 function render(){
  if(appLocked){renderAppLock();return}
  document.body.classList.remove('app-lock-mode');$('ys').style.display='';
@@ -369,6 +418,7 @@ function render(){
  $('v').innerHTML=({home,rec,sal,all,set})[tab]();window.scrollTo(0,0)
 }
 function renderStartupConsent(){
+ hideGrossHeader();
  const d=pendingPrevious.data;
  document.body.classList.remove('home-mode');
  $('ys').disabled=true;$('nav').style.display='none';$('nav').innerHTML='';$('hn').textContent='Previous data detected';
@@ -459,7 +509,7 @@ function all(){
    const m=i+1,a=stats(m,y),info=mo(m,y),r=info.r;
    if(!a.count&&!r&&!info.b&&!info.l&&!info.t&&!info.note)return '';
    const bonus=info.b||info.note?'<div class="month-bonus">'+(info.b?'<div class="month-bonus-amount"><span>Bonus / arrear / leave</span><strong>'+cash(info.b)+'</strong></div>':'')+(info.note?'<div class="month-bonus-note">'+esc(info.note)+'</div>':'')+'</div>':'';
-   return '<article class="monthly-entry"><button class="month-open" onclick="YR='+y+';M='+m+';go(\'rec\')" aria-label="Open '+MN[i]+' '+y+' overtime records"><strong>'+MN[i]+'</strong><span aria-hidden="true">›</span></button>'+
+   return '<article class="monthly-entry month-tone-'+m+'"><button class="month-open" onclick="YR='+y+';M='+m+';go(\'rec\')" aria-label="Open '+MN[i]+' '+y+' overtime records"><strong>'+MN[i]+'</strong><span aria-hidden="true">›</span></button>'+
     '<div class="month-stats"><span>Days <b>'+a.count+'</b></span><span>ON <b>'+a.onCount+'</b></span><span>OT hrs <b>'+fmt(a.hours)+'</b></span></div>'+
     '<div class="month-amounts">'+amount('OT earnings',cash(a.ot),'month-ot')+amount('Night bill',cash(a.night),'month-night')+amount('Total earnings',cash(a.total),'month-total')+amount('Salary received',r?cash(r):'—','month-received')+'</div>'+bonus+'</article>'
   }).join('');
@@ -470,7 +520,7 @@ function numberField(k,label,min=0,max=1e12,step='0.01'){
  return '<label for="c_'+k+'">'+label+'</label><input id="c_'+k+'" type="number" inputmode="decimal" step="'+step+'" min="'+min+'" max="'+max+'" value="'+S.cfg[k]+'" onchange="saveParam(\''+k+'\',this,'+min+','+max+')">'
 }
 function saveParam(k,e,min,max){if(!numeric(e.value,min,max)){toast('Enter a valid '+k+' value.');e.value=S.cfg[k];return}const v=Number(e.value),old=S.cfg[k];if(v!==old)protectSetting('Change calculation parameter',s=>s.cfg[k]=v,refreshRate,()=>e.value=old)}
-function refreshRate(){if($('basicLabel'))$('basicLabel').textContent=cash(basic());if($('rateLabel'))$('rateLabel').textContent=cash(rate());if($('onIntervalLabel'))$('onIntervalLabel').textContent=fmt(onBreak()/60)+' hours';if($('onDurationLabel'))$('onDurationLabel').textContent=fmt(onCalc('s','s').duration/60)+' hours'}
+function refreshRate(){hn();if($('basicLabel'))$('basicLabel').textContent=cash(basic());if($('rateLabel'))$('rateLabel').textContent=cash(rate());if($('onIntervalLabel'))$('onIntervalLabel').textContent=fmt(onBreak()/60)+' hours';if($('onDurationLabel'))$('onDurationLabel').textContent=fmt(onCalc('s','s').duration/60)+' hours'}
 function saveGross(e){if(!numeric(e.value)){toast('Enter a valid gross salary.');e.value=gr();return}const y=YR,v=money(+e.value),old=gr(y);if(v!==old||!Object.hasOwn(S.gy,y))protectSetting('Change gross salary',s=>s.gy[y]=v,refreshRate,()=>e.value=old)}
 function saveName(e){const v=e.value.trim().slice(0,80),old=S.cfg.name;if(v!==old)protectSetting('Change profile name',s=>s.cfg.name=v,hn,()=>e.value=old)}
 function chooseDesignation(e){
@@ -485,7 +535,7 @@ function saveInterval(k,e){if(!numeric(e.value,0,1440)){toast('Enter 0–1440 mi
 function set(){
  const c=S.cfg,setup=!ready(),desc=setup?'Select your designation to enable your tracker.':'Designation automatically sets the applicable salary rules.';
  return (startupError?'<section class="card gold"><b>Data recovery required</b><p>'+esc(startupError)+'</p></section>':'')+
- '<section class="card blue"><div class="row"><b>'+(setup?'Welcome · Profile setup':'Personal profile')+'</b><span class="mu sm">V2.4.1</span></div><p class="mu sm">'+desc+'</p><label for="sn">Full name</label><input id="sn" placeholder="Enter your name" maxlength="80" value="'+esc(c.name)+'" onchange="saveName(this)"><label for="designation">Designation</label><select id="designation" onchange="chooseDesignation(this)"><option value="" '+(!ready()?'selected':'')+' disabled>Select your designation</option>'+DESIGNATIONS.map(d=>'<option '+(d===c.designation?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select><label for="gross">Gross salary · '+YR+' (৳)</label><input id="gross" type="number" step="0.01" inputmode="decimal" min="0" value="'+(gr()||'')+'" placeholder="Enter gross salary" onchange="saveGross(this)"><p class="mu sm">Gross salary applies from '+YR+' onward until a later year is configured.</p><button class="btn" onclick="go(\'home\')" '+(!ready()||locked?'disabled':'')+'> '+(setup?'Continue':'Open dashboard')+'</button></section>'+
+ '<section class="card blue"><div class="row"><b>'+(setup?'Welcome · Profile setup':'Personal profile')+'</b><span class="mu sm">V2.4.2</span></div><p class="mu sm">'+desc+'</p><label for="sn">Full name</label><input id="sn" placeholder="Enter your name" maxlength="80" value="'+esc(c.name)+'" onchange="saveName(this)"><label for="designation">Designation</label><select id="designation" onchange="chooseDesignation(this)"><option value="" '+(!ready()?'selected':'')+' disabled>Select your designation</option>'+DESIGNATIONS.map(d=>'<option '+(d===c.designation?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select><label for="gross">Gross salary · '+YR+' (৳)</label><input id="gross" type="number" step="0.01" inputmode="decimal" min="0" value="'+(gr()||'')+'" placeholder="Enter gross salary" onchange="saveGross(this)"><p class="mu sm">Gross salary applies from '+YR+' onward until a later year is configured.</p><button class="btn" onclick="go(\'home\')" '+(!ready()||locked?'disabled':'')+'> '+(setup?'Continue':'Open dashboard')+'</button></section>'+
  '<section class="card teal"><b>Salary calculation parameters</b><div class="grid">'+numberField('bp','Basic % of gross',0,100)+numberField('dv','OT divisor (hours)',0.01)+'</div><div class="grid">'+numberField('conv','Conveyance deduction (৳)')+numberField('pf','PF % of basic',0,100)+'</div>'+numberField('prev','Dec 2025 OT paid in Jan 2026 (৳)')+
  '<div class="fl"><span>Calculated basic salary</span><b id="basicLabel">'+cash(basic())+'</b></div><div class="fl"><span>OT rate / hour (rounded to 2 decimals)</span><b id="rateLabel" class="pos">'+cash(rate())+'</b></div><button class="btn g" style="margin-top:8px" onclick="resetDefaults()" '+(!ready()?'disabled':'')+'>Reset designation defaults</button><p class="mu sm">Changes apply to all reports, including existing records. Gross salary is stored by year.</p></section>'+
  '<section class="card violet"><b>Over Night (ON) rules</b><div class="grid"><div><label for="onStart">Start · first day</label><input id="onStart" type="time" value="'+c.onStart+'" onchange="saveTime(\'onStart\',this)"></div><div><label for="onEnd">End · next day</label><input id="onEnd" type="time" value="'+c.onEnd+'" onchange="saveTime(\'onEnd\',this)"></div></div>'+

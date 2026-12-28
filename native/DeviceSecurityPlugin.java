@@ -8,6 +8,7 @@ import android.hardware.biometrics.BiometricManager;
 import android.hardware.biometrics.BiometricPrompt;
 import android.os.Build;
 import android.os.CancellationSignal;
+import android.view.HapticFeedbackConstants;
 import androidx.activity.result.ActivityResult;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
@@ -21,6 +22,21 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 public class DeviceSecurityPlugin extends Plugin {
     private PluginCall activeCall;
     private CancellationSignal cancellation;
+
+    // Native keyboard-tap feedback honors the user's Android vibration settings.
+    // No PIN digits, password, or verification state are passed to this method.
+    @PluginMethod
+    public void tapFeedback(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            try {
+                getActivity().getWindow().getDecorView()
+                        .performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                call.resolve();
+            } catch (Exception ex) {
+                call.reject("Haptic feedback unavailable.");
+            }
+        });
+    }
 
     @PluginMethod
     public void verify(PluginCall call) {

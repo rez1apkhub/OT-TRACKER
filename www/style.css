@@ -121,3 +121,22 @@ body.app-lock-mode{min-height:100dvh;padding-bottom:env(safe-area-inset-bottom,0
 .month-bonus-amount strong{font-size:clamp(11px,3.4vw,15px);white-space:nowrap;font-variant-numeric:tabular-nums}
 .month-bonus-note{margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.4}
 @media(min-width:560px){.monthly-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}}
+
+/* V2.4.2: compact current-year gross salary under the private profile header. */
+.gross-subhead{margin-top:3px;font-size:clamp(9px,2.9vw,11px);line-height:1.25;color:#b4ffe1;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.app-lock-mode .gross-subhead{display:none!important}
+.home-mode .gross-subhead{margin-top:2px}
+/* The normal lock has no submit button; it verifies automatically. */
+.keypad-form .pin-keypad{margin-bottom:0}
+.keypad-card .lock-recovery-actions{margin-top:9px}
+/* Stable, individually tinted monthly glass cards; readable light text on deep colors. */
+.month-tone-1{--mh:192}.month-tone-2{--mh:278}.month-tone-3{--mh:42}.month-tone-4{--mh:140}
+.month-tone-5{--mh:333}.month-tone-6{--mh:220}.month-tone-7{--mh:22}.month-tone-8{--mh:256}
+.month-tone-9{--mh:172}.month-tone-10{--mh:307}.month-tone-11{--mh:82}.month-tone-12{--mh:0}
+.monthly-entry[class*="month-tone-"]{
+ background:radial-gradient(ellipse at 9% 3%,hsl(var(--mh) 65% 45% / .36),transparent 75%),linear-gradient(145deg,hsl(var(--mh) 48% 26% / .98),hsl(var(--mh) 34% 15% / .98));
+ border-color:hsl(var(--mh) 67% 66% / .46);
+ box-shadow:inset 0 1px 0 hsl(var(--mh) 72% 85% / .20),0 5px 11px #07112670;
+}
+.monthly-entry[class*="month-tone-"] .month-open strong{color:hsl(var(--mh) 85% 89%)}
+.monthly-entry[class*="month-tone-"] .month-open span{color:hsl(var(--mh) 75% 78%)}

@@ -26,6 +26,8 @@ class NativeIntegrationTests(unittest.TestCase):
             self.assertIn("onAuthenticationSucceeded", plugin)
             self.assertIn("result.getResultCode() == Activity.RESULT_OK", plugin)
             self.assertIn("isDeviceSecure()", plugin)
+            self.assertIn("public void tapFeedback(PluginCall call)", plugin)
+            self.assertIn("performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)", plugin)
             permissions = [e.get("{"+ANDROID_NS+"}name") for e in ET.parse(manifest).getroot().findall("uses-permission")]
             self.assertEqual(permissions.count("android.permission.USE_BIOMETRIC"), 1)
             self.assertFalse(any("SMS" in p for p in permissions))
