@@ -77,3 +77,47 @@ body.app-lock-mode{min-height:100dvh;padding-bottom:env(safe-area-inset-bottom,0
 .recovery-guide b{color:#a8ffe6;font-size:14px}
 .recovery-guide p{font-size:13px;line-height:1.65;margin:7px 0 15px;color:#e3ecff}
 .recovery-guide p:last-child{margin-bottom:0}
+
+/* V2.4.1: built-in keypad keeps unlock and recovery visible without opening the IME. */
+.app-lock-mode .wrap{max-width:420px;padding:10px 12px 12px}
+.lock-card{padding:15px 14px;margin-bottom:0}
+.keypad-card .lock-intro{display:flex;align-items:center;gap:12px;margin-bottom:10px}
+.keypad-card .lock-emblem{width:46px;height:46px;margin:0;flex:none;border-radius:14px}
+.keypad-card .lock-emblem span{transform:scale(.68);margin-top:9px}
+.keypad-card .lock-heading{margin:0;text-align:left}
+.keypad-card .lock-heading h2{font-size:20px;line-height:1.16;margin:0 0 3px}
+.keypad-card .lock-heading p{font-size:11px;margin:0;line-height:1.3}
+.keypad-form label[for="unlockPassword"]{margin:5px 0 3px;font-size:11px}
+.keypad-card .pin-input{min-height:43px;padding:7px 12px;font-size:21px;letter-spacing:5px;caret-color:transparent}
+.keypad-card .password-show{margin-top:5px;margin-bottom:3px;font-size:11px}
+.keypad-card .auth-error{margin:3px 0 6px;min-height:14px;line-height:1.25;font-size:11px}
+.pin-keypad{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px;margin-bottom:9px}
+.pin-key{display:flex;align-items:center;justify-content:center;min-width:0;height:clamp(38px,6.8dvh,53px);padding:0;border:1px solid #a1ddf54c;border-radius:13px;background:linear-gradient(145deg,#487db49c,#233d66 75%);color:#eaf9ff;font-size:23px;font-weight:700;box-shadow:0 4px 9px #010b2460,inset 0 1px 0 #c9efff40;touch-action:manipulation;user-select:none}
+.pin-key:active{background:linear-gradient(145deg,#3fa7b3,#22617f);transform:scale(.97)}
+.pin-key-action{font-size:15px;color:#bce4f7}
+.pin-key-action:last-child{font-size:23px}
+.keypad-card .unlock-btn{min-height:43px;padding:9px;font-size:14px}
+.lock-recovery-actions{display:flex;gap:7px;margin-top:7px}
+.lock-recovery-actions .lock-secondary{margin-top:0;min-height:39px;padding:7px;font-size:13px;flex:1}
+.keypad-card .lock-foot{margin:9px 0 0;font-size:10px}
+.keypad-card .pin-hint{margin:7px 0 0;padding:8px 10px;line-height:1.35;font-size:12px}
+@media(max-height:600px){.app-lock-mode .wrap{padding:6px 10px}.keypad-card{padding:11px 12px}.keypad-card .lock-intro{margin-bottom:6px}.keypad-card .lock-emblem{width:38px;height:38px}.keypad-card .lock-emblem span{transform:scale(.56)}.pin-keypad{gap:5px}.pin-key{height:38px}.keypad-card .lock-foot{margin-top:5px}}
+/* All Data: each month has complete labels, amounts, and a separate bonus line. */
+.monthly-list{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.monthly-entry{min-width:0;padding:10px 11px;border-radius:13px;border:1px solid #dcedff2e;background:linear-gradient(145deg,#dcd7ff0b,#10182d38);box-shadow:inset 0 1px 0 #ffffff12}
+.month-open{display:flex;align-items:center;justify-content:space-between;gap:6px;width:100%;padding:0 0 6px;text-align:left;color:#fff;background:none;border:none;font-size:15px;line-height:1.2}
+.month-open span{font-size:23px;color:#c1d6fa;font-weight:400}
+.month-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:5px;padding:6px 0 8px;border-bottom:1px solid #ffffff22;font-size:11px;color:#bfcce5}
+.month-stats span{display:flex;align-items:baseline;flex-wrap:wrap;gap:4px;min-width:0}
+.month-stats b{font-weight:750;color:#f5f8ff;font-size:clamp(11px,3.4vw,14px);font-variant-numeric:tabular-nums}
+.month-amounts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 12px;margin-top:8px}
+.month-amount{min-width:0;display:flex;flex-direction:column;gap:2px}
+.month-amount span{color:#becce7;font-size:10px}
+.month-amount strong{font-size:clamp(11px,3.4vw,15px);line-height:1.2;font-variant-numeric:tabular-nums;letter-spacing:-.1px;overflow-wrap:normal;word-break:normal;white-space:normal}
+.month-amount strong{word-wrap:break-word}
+.month-ot strong{color:#8affef}.month-night strong{color:#ffdb9d}.month-total strong{color:#e3b5ff}.month-received strong{color:#b0d6ff}
+.month-bonus{margin-top:9px;padding:7px 9px;border:1px solid #ffcf7b30;border-radius:9px;background:#c88c331a;color:#ffdfa9;font-size:11px;min-width:0}
+.month-bonus-amount{display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:3px 8px}
+.month-bonus-amount strong{font-size:clamp(11px,3.4vw,15px);white-space:nowrap;font-variant-numeric:tabular-nums}
+.month-bonus-note{margin-top:4px;white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.4}
+@media(min-width:560px){.monthly-list{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}}

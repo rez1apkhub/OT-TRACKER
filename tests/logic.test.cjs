@@ -26,7 +26,7 @@ run("saveParam('bp',{value:'45'},0,100)");
 eq('rate()',320.08);eq('stats(12).ot',5361.34);
 run("saveParam('nightBill',{value:'250'},0,1e12)");eq('stats(12).night',250);eq('yrStats().night',250);eq('previous(1,2027).night',250);
 run("saveInterval('breakfast',{value:'30'})");eq('onBreak()',190);eq("Math.abs(onCalc('g','s').hours-(13.25-1/6))<1e-9",true);
-eq('home().includes("OT rate / hour")',true);eq('rec().includes("ON · 07:00")',true);eq('all().includes("Night ৳")',true);eq('sal().includes("Previous month night bill")',true);
+eq('home().includes("OT rate / hour")',true);eq('rec().includes("ON · 07:00")',true);eq('all().includes("Night bill")',true);eq('sal().includes("Previous month night bill")',true);
 const old={cfg:{gross:30000,bp:40,dv:104,conv:20,pf:10,prev:100,name:'Existing user'},rec:{'2026-01-01':['16:00','20:00',.5,'g'],'2026-01-02':['07:00','17:00',1.5,'h']},mon:{'1':{b:80,l:100,t:25,r:29900}},gy:{'2026':30000}};
 el('bk').value=JSON.stringify(old);run('rs()');eq('pendingRestore.cfg.name','Existing user');run('applyRestore()');eq('ready()',false);eq('S.mon["2026-01"].r',29900);eq('stats(1,2026).hours',12);
 run("chooseDesignation({value:'Operator'})");eq('S.cfg.bp',45);eq('rate(2026)',129.81);eq('S.cfg.nightBill',200);eq('stats(1,2026).hours',12);

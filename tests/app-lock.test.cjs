@@ -1,14 +1,14 @@
 'use strict';
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm'),{webcrypto,pbkdf2Sync}=require('node:crypto');
 const source=fs.readFileSync('www/app.js','utf8'),K='ot_tracker_v2',P=K+'_pin_v2',OLD=K+'_password_v1',L=K+'_app_lock_v1',F=K+'_app_lock_attempts_v1',SEEN=K+'_accepted_release';
-function boot(store=new Map(),{release='2.4.0.dev',nativeAvailable=true,verify=async()=>({verified:true})}={}){
+function boot(store=new Map(),{release='2.4.1.dev',nativeAvailable=true,verify=async()=>({verified:true})}={}){
  const els=new Map(),events={},native={},win={};
  function el(id){if(!els.has(id)){const cl=new Set();els.set(id,{value:'',textContent:'',innerHTML:'',style:{},classList:{add:x=>cl.add(x),remove:x=>cl.delete(x),contains:x=>cl.has(x),toggle:(x,b)=>b?cl.add(x):cl.delete(x)},focus(){},select(){}})}return els.get(id)}
  const document={visibilityState:'visible',getElementById:el,body:el('body'),querySelectorAll:()=>[],execCommand:()=>true,addEventListener:(e,f)=>events[e]=f};
  let verifyImpl=verify;
  const window={scrollTo(){},addEventListener:(e,f)=>win[e]=f,Capacitor:{isNativePlatform:()=>nativeAvailable,getPlatform:()=>nativeAvailable?'android':'web',registerPlugin:n=>{assert.equal(n,'DeviceSecurity');return {verify:()=>verifyImpl()}},Plugins:{App:{addListener:(e,f)=>{native[e]=f;return Promise.resolve({remove(){}})}}}}};
  const ctx=vm.createContext({console,Date,JSON,Math,Number,Set,Object,Array,TextEncoder,Uint8Array,crypto:webcrypto,localStorage:{getItem:k=>store.get(k)??null,setItem:(k,v)=>store.set(k,v),removeItem:k=>store.delete(k)},document,window,navigator:{},setTimeout:()=>0,clearTimeout:()=>{},confirm:()=>true});
- vm.runInContext(source.replace("const RELEASE='2.4.0.dev';","const RELEASE="+JSON.stringify(release)+";"),ctx);
+ vm.runInContext(source.replace("const RELEASE='2.4.1.dev';","const RELEASE="+JSON.stringify(release)+";"),ctx);
  return {run:s=>vm.runInContext(s,ctx),el,store,document,events,native,win,setVerify:f=>verifyImpl=f};
 }
 const testUser={schema:3,cfg:{name:'Private Example',designation:'Operator',gross:32000,bp:45,dv:104},rec:{'2026-01-01':['16:00','20:00',.5,'g']},mon:{'2026-01':{b:1000,r:33200}},gy:{'2026':32000}};

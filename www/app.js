@@ -1,7 +1,7 @@
 'use strict';
 const K='ot_tracker_v2', SAFETY=K+'_before_restore', AUTH_KEY=K+'_password_v1';
 const APP_LOCK_KEY=K+'_app_lock_v1', LOCK_ATTEMPTS_KEY=K+'_app_lock_attempts_v1';
-const RELEASE='2.4.0.dev';
+const RELEASE='2.4.1.dev';
 const RELEASE_SEEN=K+'_accepted_release', ARCHIVES=K+'_previous_installations';
 const MN=['January','February','March','April','May','June','July','August','September','October','November','December'], DN=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
 const DESIGNATIONS=['Trainee','Helper','Asst. Operator','Operator','Senior Operator','Coordinator','Sr. Coordinator','Sub-Assistant Engineer','Asst. Engineer','Sr. Asst. Engineer','Jr. Officer','Assistant Officer','Officer','Sr. Officer','Executive Officer','Sr. Executive Officer'];
@@ -155,13 +155,38 @@ function lockRetrySeconds(){return Math.max(0,Math.ceil((lockUntil-Date.now())/1
 function saveLockAttempts(){try{localStorage.setItem(LOCK_ATTEMPTS_KEY,JSON.stringify({tries:lockTries,until:lockUntil}))}catch(e){}}
 function resetLockAttempts(){lockTries=0;lockUntil=0;saveLockAttempts()}
 function foreground(){return nativeActive&&document.visibilityState!=='hidden'}
-function pinField(id,label,autocomplete,legacy=false){return '<label for="'+id+'">'+label+'</label><input id="'+id+'" class="pin-input" type="password" '+(legacy?'maxlength="128"':'inputmode="numeric" pattern="[0-9]{6,8}" minlength="6" maxlength="8"')+' autocomplete="'+autocomplete+'" spellcheck="false" required>'}
+function pinField(id,label,autocomplete,legacy=false){
+ const localPad=id==='unlockPassword'&&!legacy;
+ return '<label for="'+id+'">'+label+'</label><input id="'+id+'" class="pin-input" type="password" '+(legacy?'maxlength="128"':localPad?'readonly inputmode="none" maxlength="8" aria-label="App PIN; use the numeric keypad below"':'inputmode="numeric" pattern="[0-9]{6,8}" minlength="6" maxlength="8"')+' autocomplete="'+(localPad?'off':autocomplete)+'" spellcheck="false"'+(localPad?'':' required')+'>'
+}
+function pinKeypad(){
+ return '<div class="pin-keypad" role="group" aria-label="Numeric PIN keypad">'+
+ ['1','2','3','4','5','6','7','8','9','clear','0','back'].map(key=>'<button type="button" class="pin-key'+(key==='back'||key==='clear'?' pin-key-action':'')+'" aria-label="'+(key==='back'?'Delete last digit':key==='clear'?'Clear PIN':key)+'" onclick="pinKey(\''+key+'\')">'+(key==='back'?'⌫':key==='clear'?'Clear':key)+'</button>').join('')+'</div>'
+}
+function pinKey(key){
+ if(!appLocked||!pinRecord||pinGrant||devicePending||unlockBusy)return;
+ const input=$('unlockPassword');if(!input)return;
+ if(key==='clear')input.value='';
+ else if(key==='back')input.value=input.value.slice(0,-1);
+ else if(/^[0-9]$/.test(key)&&input.value.length<8)input.value+=key;
+ else return;
+ const error=$('unlockError');
+ if(error&&!lockRetrySeconds())error.textContent='';
+}
+function pinKeyboard(e){
+ if(!appLocked||!pinRecord||pinGrant||devicePending||unlockBusy||e.ctrlKey||e.altKey||e.metaKey)return;
+ if(e.target?.tagName==='TEXTAREA'||e.target?.tagName==='INPUT'&&e.target.id!=='unlockPassword')return;
+ if(/^[0-9]$/.test(e.key)){e.preventDefault();pinKey(e.key)}
+ else if(e.key==='Backspace'||e.key==='Delete'){e.preventDefault();pinKey(e.key==='Backspace'?'back':'clear')}
+ else if(e.key==='Enter'&&e.target?.tagName!=='BUTTON'){e.preventDefault();submitUnlock()}
+}
 function recoveryInstructions(){return '<div class="recovery-guide"><b>PIN Recovery · বাংলা নির্দেশনা</b><p lang="bn">PIN ভুলে গেলে Show Hint দেখে মনে করার চেষ্টা করুন। মনে না পড়লে Forgot PIN → Verify Device Security চাপুন। ফোনের নিজস্ব Screen Lock (PIN, Pattern, Password বা সমর্থিত Fingerprint) দিয়ে পরিচয় যাচাই করুন। সফল হলে নতুন ৬–৮ সংখ্যার PIN ও Hint সেট করুন। ফোনে Screen Lock চালু থাকতে হবে। কোনো SMS, Internet বা Recovery Code প্রয়োজন নেই। OT ও বেতনের তথ্য অপরিবর্তিত থাকবে। অন্য কেউ ফোনের Screen Lock জানলে বা অনুমোদিত Fingerprint ব্যবহার করতে পারলে তিনিও App PIN reset করতে পারবেন।</p><b>English instructions</b><p>If you forget the App PIN, tap Show Hint. If you cannot recall it, select Forgot PIN → Verify Device Security. Confirm your phone screen lock using your device PIN, pattern, password, or supported fingerprint. After successful verification, set a new 6–8 digit App PIN and hint. A secure phone screen lock must be enabled. No SMS, internet or recovery code is required. Your OT and salary records remain unchanged. Anyone able to authenticate using your device screen lock can also reset your App PIN.</p></div>'}
 function renderAppLock(){
  document.body.classList.remove('home-mode');document.body.classList.add('app-lock-mode');
  $('ys').disabled=true;$('ys').style.display='none';$('ys').innerHTML='';
  $('nav').style.display='none';$('nav').innerHTML='';$('hn').textContent='Private workspace';
  let title,detail,content;
+ const keypadMode=!!pinRecord&&!pinGrant&&!devicePending;
  if(pinGrant){
   title=pinGrant.kind==='change'?'Change App PIN':pinGrant.kind==='reset'?'Set a new App PIN':'Create your App PIN';
   detail='Use 6–8 numeric digits. Your data will not change.';
@@ -176,18 +201,20 @@ function renderAppLock(){
   const legacy=!pinRecord,change=changeRequested&&!legacy;
   title=legacy?'Upgrade your app lock':change?'Confirm your current PIN':'App locked';
   detail=legacy?'Use your previous password once, or verify your device to create a new PIN.':'Your overtime and salary records are protected.';
-  content='<form onsubmit="event.preventDefault();submitUnlock()" autocomplete="off">'+pinField('unlockPassword',legacy?'Previous password':'App PIN','current-password',legacy)+
+  content='<form onsubmit="event.preventDefault();submitUnlock()" autocomplete="off" class="'+(legacy?'legacy-pin-form':'keypad-form')+'">'+pinField('unlockPassword',legacy?'Previous password':'App PIN · 6–8 digits','current-password',legacy)+
    '<label class="password-show"><input type="checkbox" onchange="togglePinVisibility(this.checked)"> Show '+(legacy?'password':'PIN')+'</label><p id="unlockError" class="neg auth-error" aria-live="polite">'+esc(lockMessage||(lockRetrySeconds()?'Try again in '+lockRetrySeconds()+' seconds.':''))+'</p>'+
+   (legacy?'':pinKeypad())+
    '<button id="unlockButton" class="btn unlock-btn" type="submit">'+(change?'Confirm PIN':legacy?'Verify previous password':'Unlock OT Tracker')+'</button></form>'+
-   (pinRecord?'<button class="btn g lock-secondary" onclick="toggleHint()">'+(showHint?'Hide Hint':'Show Hint')+'</button>'+(showHint?'<div class="pin-hint">'+esc(pinRecord.hint||'No hint was set.')+'</div>':''):'')+
-   '<button class="btn g lock-secondary" onclick="beginDeviceVerification()">Forgot PIN → Verify Device Security</button>'+
+   '<div class="lock-recovery-actions">'+(pinRecord?'<button class="btn g lock-secondary" onclick="toggleHint()">'+(showHint?'Hide Hint':'Show Hint')+'</button>':'')+
+   '<button class="btn g lock-secondary" onclick="beginDeviceVerification()" aria-label="Forgot PIN, verify device security">Forgot PIN</button></div>'+
+   (showHint&&pinRecord?'<div class="pin-hint">'+esc(pinRecord.hint||'No hint was set.')+'</div>':'')+
    (change?'<button class="btn g lock-secondary" onclick="lockApp()">Cancel PIN change</button>':'');
  }else{
   title=pinFault?'Recover your App PIN':'Secure your OT Tracker';
   detail=pinFault?'PIN information could not be read. Your OT and salary data are not erased.':'Set a 6–8 digit App PIN before accessing your records.';
   content='<p class="mu sm">First verify the phone screen lock. If no screen lock is set, enable a PIN, pattern or password in Android Settings and return.</p><p id="unlockError" class="neg auth-error" aria-live="polite">'+esc(lockMessage)+'</p><button class="btn unlock-btn" onclick="beginDeviceVerification()">Verify Device Security</button>';
  }
- $('v').innerHTML='<section class="card blue lock-card"><div class="lock-emblem" aria-hidden="true"><span></span></div><div class="lock-heading"><h2>'+title+'</h2><p class="mu sm">'+detail+'</p></div>'+content+'<p class="mu lock-foot">Offline · PIN &amp; device security</p></section>';
+ $('v').innerHTML='<section class="card blue lock-card'+(keypadMode?' keypad-card':'')+'"><div class="lock-intro"><div class="lock-emblem" aria-hidden="true"><span></span></div><div class="lock-heading"><h2>'+title+'</h2><p class="mu sm">'+detail+'</p></div></div>'+content+'<p class="mu lock-foot">Offline · PIN &amp; device security</p></section>';
  window.scrollTo(0,0)
 }
 function togglePinVisibility(checked){for(const id of ['unlockPassword','newPin','confirmPin']){const e=$(id);if(e)e.type=checked?'text':'password'}}
@@ -209,7 +236,9 @@ async function submitUnlock(){
  if(!appLocked||unlockBusy||devicePending||pinGrant||(!pinRecord&&!legacyVerifier)||!foreground())return;
  const input=$('unlockPassword'),error=$('unlockError'),button=$('unlockButton');if(!input||!error||!button)return;
  const wait=lockRetrySeconds();if(wait){input.value='';error.textContent='Too many attempts. Try again in '+wait+' seconds.';return}
- const value=input.value;input.value='';
+ const value=input.value;
+ if(pinRecord&&!validPin(value)){error.textContent='Enter 6–8 digits.';return}
+ input.value='';
  if(!value)return;const epoch=lockEpoch,record=pinRecord||legacyVerifier;unlockBusy=true;button.disabled=true;error.textContent='Verifying…';
  try{
   const ok=(!pinRecord||validPin(value))&&await matchesPassword(value,record);
@@ -279,15 +308,42 @@ function openPinSettings(){if(appLocked||!pinRecord)return;lockApp();changeReque
 function appLockSettings(){
  return '<section class="card violet"><div class="row"><b>App PIN &amp; Security</b><span class="sm pos">Always on</span></div><p class="mu sm">A 6–8 digit App PIN is required whenever opening or returning to the app. No additional password is required for editing, backup or restore.</p><div class="grid"><button class="btn g" onclick="openPinSettings()">Change PIN / hint</button><button class="btn" onclick="lockApp()">Lock now</button></div>'+recoveryInstructions()+'</section>'
 }
+let backExitBusy=false;
+async function exitFromBack(app){
+ if(backExitBusy)return;
+ backExitBusy=true;
+ // Redact all financial information and invalidate any in-flight unlock before exit.
+ lockApp();
+ try{
+  await app.exitApp();
+ }catch(e){
+  try{await app.minimizeApp?.()}catch(_){}
+ }finally{backExitBusy=false}
+}
+function handleAndroidBack(app){
+ // Dialogs have priority; leaving one must not save or apply pending edits.
+ if(!appLocked&&$('mod')?.classList.contains('show')){
+  cl();$('sh').innerHTML='';ed=null;return;
+ }
+ if(appLocked){
+  if(pinGrant||changeRequested||devicePending){lockApp();return}
+  if(showHint){showHint=false;renderAppLock();return}
+  return exitFromBack(app)
+ }
+ // The restore consent and incomplete setup screens have no usable home page.
+ if(pendingPrevious||!ready()||locked||tab==='home')return exitFromBack(app);
+ go('home')
+}
 function installAppLockLifecycle(){
  const background=()=>lockApp(!!devicePending);
  const resume=()=>{nativeActive=true;if(devicePending)completeDeviceVerification();else if(!appLocked)lockApp()};
+ document.addEventListener?.('keydown',pinKeyboard);
  document.addEventListener?.('visibilitychange',()=>{if(document.visibilityState==='hidden')background();else completeDeviceVerification()});
  window.addEventListener?.('pagehide',()=>lockApp());
  try{
   const app=window.Capacitor?.Plugins?.App;
   if(app?.addListener){
-   for(const [event,handler] of [['appStateChange',state=>{if(state.isActive){nativeActive=true;completeDeviceVerification()}else{nativeActive=false;background()}}],['pause',()=>{nativeActive=false;background()}],['resume',resume]]){
+   for(const [event,handler] of [['appStateChange',state=>{if(state.isActive){nativeActive=true;completeDeviceVerification()}else{nativeActive=false;background()}}],['pause',()=>{nativeActive=false;background()}],['resume',resume],['backButton',()=>handleAndroidBack(app)]]){
     Promise.resolve(app.addListener(event,handler)).catch(()=>{})
    }
   }
@@ -396,8 +452,19 @@ function sal(){
 }
 function all(){
  const ys=[...new Set([YR,...Object.keys(S.rec).map(d=>+d.slice(0,4)),...Object.keys(S.mon).map(k=>+k.slice(0,4))])].sort((a,b)=>b-a);
- return ys.map(y=>{const t=yrStats(y);const rows=Array.from({length:12},(_,i)=>{const m=i+1,a=stats(m,y),info=mo(m,y),r=info.r;if(!a.count&&!r&&!info.b&&!info.l&&!info.t&&!info.note)return '';const note=info.b||info.note?'<div class="month-note">'+(info.b?'<span>Bonus '+cash(info.b)+'</span>':'')+(info.note?'<span>'+esc(info.note)+'</span>':'')+'</div>':'';return '<tr onclick="YR='+y+';M='+m+';go(\'rec\')"><td>'+MN[i].slice(0,3)+note+'</td><td>'+a.count+'</td><td>'+a.onCount+'</td><td>'+fmt(a.hours)+'</td><td>'+fmt(a.ot)+'</td><td>'+fmt(a.night)+'</td><td>'+fmt(a.total)+'</td><td>'+(r?fmt(r):'—')+'</td></tr>'}).join('');
- return '<section class="card violet"><div class="row"><b>'+y+'</b><span class="sm mu">'+t.count+' days · '+fmt(t.hours)+' h</span></div><div class="grid" style="margin:8px 0">'+kpi('OT earnings',cash(t.ot))+kpi('Night bill',cash(t.night),'amber')+kpi('Total earnings',cash(t.total),'pink')+kpi('Salary received',cash(t.received),'sky')+'</div>'+(rows?'<div class="tbwrap"><table class="tb"><thead><tr><th>Month</th><th>Days</th><th>ON</th><th>OT hrs</th><th>OT ৳</th><th>Night ৳</th><th>Total ৳</th><th>Received</th></tr></thead><tbody>'+rows+'</tbody></table></div>':'<p class="mu sm">No entries yet.</p>')+'</section>'}).join('')
+ const amount=(label,value,cls='')=>'<div class="month-amount '+cls+'"><span>'+label+'</span><strong>'+value+'</strong></div>';
+ return ys.map(y=>{
+  const t=yrStats(y);
+  const rows=Array.from({length:12},(_,i)=>{
+   const m=i+1,a=stats(m,y),info=mo(m,y),r=info.r;
+   if(!a.count&&!r&&!info.b&&!info.l&&!info.t&&!info.note)return '';
+   const bonus=info.b||info.note?'<div class="month-bonus">'+(info.b?'<div class="month-bonus-amount"><span>Bonus / arrear / leave</span><strong>'+cash(info.b)+'</strong></div>':'')+(info.note?'<div class="month-bonus-note">'+esc(info.note)+'</div>':'')+'</div>':'';
+   return '<article class="monthly-entry"><button class="month-open" onclick="YR='+y+';M='+m+';go(\'rec\')" aria-label="Open '+MN[i]+' '+y+' overtime records"><strong>'+MN[i]+'</strong><span aria-hidden="true">›</span></button>'+
+    '<div class="month-stats"><span>Days <b>'+a.count+'</b></span><span>ON <b>'+a.onCount+'</b></span><span>OT hrs <b>'+fmt(a.hours)+'</b></span></div>'+
+    '<div class="month-amounts">'+amount('OT earnings',cash(a.ot),'month-ot')+amount('Night bill',cash(a.night),'month-night')+amount('Total earnings',cash(a.total),'month-total')+amount('Salary received',r?cash(r):'—','month-received')+'</div>'+bonus+'</article>'
+  }).join('');
+  return '<section class="card violet year-summary"><div class="row"><b>'+y+'</b><span class="sm mu">'+t.count+' days · '+fmt(t.hours)+' h</span></div><div class="grid" style="margin:8px 0">'+kpi('OT earnings',cash(t.ot))+kpi('Night bill',cash(t.night),'amber')+kpi('Total earnings',cash(t.total),'pink')+kpi('Salary received',cash(t.received),'sky')+'</div>'+(rows?'<div class="monthly-list">'+rows+'</div>':'<p class="mu sm">No entries yet.</p>')+'</section>'
+ }).join('')
 }
 function numberField(k,label,min=0,max=1e12,step='0.01'){
  return '<label for="c_'+k+'">'+label+'</label><input id="c_'+k+'" type="number" inputmode="decimal" step="'+step+'" min="'+min+'" max="'+max+'" value="'+S.cfg[k]+'" onchange="saveParam(\''+k+'\',this,'+min+','+max+')">'
@@ -418,7 +485,7 @@ function saveInterval(k,e){if(!numeric(e.value,0,1440)){toast('Enter 0–1440 mi
 function set(){
  const c=S.cfg,setup=!ready(),desc=setup?'Select your designation to enable your tracker.':'Designation automatically sets the applicable salary rules.';
  return (startupError?'<section class="card gold"><b>Data recovery required</b><p>'+esc(startupError)+'</p></section>':'')+
- '<section class="card blue"><div class="row"><b>'+(setup?'Welcome · Profile setup':'Personal profile')+'</b><span class="mu sm">V2.4.0</span></div><p class="mu sm">'+desc+'</p><label for="sn">Full name</label><input id="sn" placeholder="Enter your name" maxlength="80" value="'+esc(c.name)+'" onchange="saveName(this)"><label for="designation">Designation</label><select id="designation" onchange="chooseDesignation(this)"><option value="" '+(!ready()?'selected':'')+' disabled>Select your designation</option>'+DESIGNATIONS.map(d=>'<option '+(d===c.designation?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select><label for="gross">Gross salary · '+YR+' (৳)</label><input id="gross" type="number" step="0.01" inputmode="decimal" min="0" value="'+(gr()||'')+'" placeholder="Enter gross salary" onchange="saveGross(this)"><p class="mu sm">Gross salary applies from '+YR+' onward until a later year is configured.</p><button class="btn" onclick="go(\'home\')" '+(!ready()||locked?'disabled':'')+'> '+(setup?'Continue':'Open dashboard')+'</button></section>'+
+ '<section class="card blue"><div class="row"><b>'+(setup?'Welcome · Profile setup':'Personal profile')+'</b><span class="mu sm">V2.4.1</span></div><p class="mu sm">'+desc+'</p><label for="sn">Full name</label><input id="sn" placeholder="Enter your name" maxlength="80" value="'+esc(c.name)+'" onchange="saveName(this)"><label for="designation">Designation</label><select id="designation" onchange="chooseDesignation(this)"><option value="" '+(!ready()?'selected':'')+' disabled>Select your designation</option>'+DESIGNATIONS.map(d=>'<option '+(d===c.designation?'selected':'')+'>'+esc(d)+'</option>').join('')+'</select><label for="gross">Gross salary · '+YR+' (৳)</label><input id="gross" type="number" step="0.01" inputmode="decimal" min="0" value="'+(gr()||'')+'" placeholder="Enter gross salary" onchange="saveGross(this)"><p class="mu sm">Gross salary applies from '+YR+' onward until a later year is configured.</p><button class="btn" onclick="go(\'home\')" '+(!ready()||locked?'disabled':'')+'> '+(setup?'Continue':'Open dashboard')+'</button></section>'+
  '<section class="card teal"><b>Salary calculation parameters</b><div class="grid">'+numberField('bp','Basic % of gross',0,100)+numberField('dv','OT divisor (hours)',0.01)+'</div><div class="grid">'+numberField('conv','Conveyance deduction (৳)')+numberField('pf','PF % of basic',0,100)+'</div>'+numberField('prev','Dec 2025 OT paid in Jan 2026 (৳)')+
  '<div class="fl"><span>Calculated basic salary</span><b id="basicLabel">'+cash(basic())+'</b></div><div class="fl"><span>OT rate / hour (rounded to 2 decimals)</span><b id="rateLabel" class="pos">'+cash(rate())+'</b></div><button class="btn g" style="margin-top:8px" onclick="resetDefaults()" '+(!ready()?'disabled':'')+'>Reset designation defaults</button><p class="mu sm">Changes apply to all reports, including existing records. Gross salary is stored by year.</p></section>'+
  '<section class="card violet"><b>Over Night (ON) rules</b><div class="grid"><div><label for="onStart">Start · first day</label><input id="onStart" type="time" value="'+c.onStart+'" onchange="saveTime(\'onStart\',this)"></div><div><label for="onEnd">End · next day</label><input id="onEnd" type="time" value="'+c.onEnd+'" onchange="saveTime(\'onEnd\',this)"></div></div>'+
