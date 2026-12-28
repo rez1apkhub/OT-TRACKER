@@ -15,7 +15,7 @@ jobs:
         run: node tests/password.test.cjs
       - name: Verify mandatory PIN, device recovery and lifecycle
         run: node tests/app-lock.test.cjs
-      - name: Verify Android back navigation, keypad and responsive monthly data
+      - name: Verify Android navigation, auto PIN, haptics, salary header and colored months
         run: node tests/navigation-ui.test.cjs
       - name: Verify first-launch restore consent
         run: node tests/startup.test.cjs
@@ -30,7 +30,7 @@ jobs:
           from pathlib import Path
           p = Path("www/app.js")
           s = p.read_text(encoding="utf-8")
-          token = "2.4.1." + str(int(os.environ["GITHUB_RUN_NUMBER"]))
+          token = "2.4.2." + str(int(os.environ["GITHUB_RUN_NUMBER"]))
           pattern = r"(?m)^[ \t]*const[ \t]+RELEASE[ \t]*=[ \t]*(['\"])[^'\"\r\n]+\1[ \t]*;[ \t]*$"
           updated, count = re.subn(pattern, lambda _: f"const RELEASE='{token}';", s)
           if count != 1:
